@@ -91,6 +91,7 @@ async def panel(app, tmp_path):
         else:
             update = Update(update_id=counter, message=message)
         await asyncio.wait_for(dp.feed_update(bot, update), timeout=3)
+        return message
 
     send.fsm = send_state
     yield ui, session, send
@@ -833,7 +834,7 @@ async def test_saved_kosell_key_checks_automatically_and_shows_balance(panel):
     await send(callback="connect:key:kosell")
     await send("supplier-private-api-key")
     assert "connect:check:kosell" not in callbacks(session.calls[-1])
-    assert "bind:new" in callbacks(session.calls[-1])
+    assert "kosell:new:kosell" in callbacks(session.calls[-1])
     assert calls == ["balance"]
     await send(callback="setup:home")
     assert calls == ["balance"]

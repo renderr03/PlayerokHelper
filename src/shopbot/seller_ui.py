@@ -141,7 +141,9 @@ class SellerUI:
         if role:
             cat["role"] = role
         clauses, args = ["1=1"], []
-        if cat["module"]:
+        if cat["module"] == "kosell_all":
+            clauses.append("coalesce(nullif(fulfillment,''),module) IN ('kosell','extend')")
+        elif cat["module"]:
             clauses.append("coalesce(nullif(fulfillment,''),module)=?")
             args.append(cat["module"])
         if cat["search"]:
@@ -197,8 +199,13 @@ class SellerUI:
                 ("Выбрать страницу", "s:select-page"),
                 (f"Изменить выбранные ({len(selected)})", "s:bulk"),
                 ("Снять выбор", "s:clear"),
-                ("➕ Привязать лот", "bind:new"),
+                (
+                    "➕ Добавить аренду" if cat["module"] == "kosell_all" else "➕ Привязать лот",
+                    "kosell:new:kosell" if cat["module"] == "kosell_all" else "bind:new",
+                ),
             ]
+            if cat["module"] == "kosell_all":
+                controls.append(("🔁 Добавить продление", "kosell:new:extend"))
             if not cat["module"]:
                 controls.append(("📋 Шаблоны лотов", "v6:templates"))
             if cat["module"] == "own_rent":
@@ -210,6 +217,8 @@ class SellerUI:
             if cat["role"] == "report"
             else "menu:auto"
             if cat["role"] == "scope"
+            else "kosell:home"
+            if cat["module"] == "kosell_all"
             else "menu:plugins"
             if cat["module"]
             else "menu:home"
@@ -217,7 +226,7 @@ class SellerUI:
         controls.append(("‹ Назад", parent))
         keyboard += buttons(controls).inline_keyboard
         await message.answer(
-            f"📦 Каталог · найдено {count} · страница {cat['page'] + 1}\n"
+            f"{'🎮 Товары KOSell' if cat['module'] == 'kosell_all' else '📦 Каталог'} · найдено {count} · страница {cat['page'] + 1}\n"
             f"Поиск: {cat['search'] or '—'} · выбранных: {len(selected)}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
         )

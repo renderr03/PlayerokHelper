@@ -36,6 +36,8 @@ VIEWS = {
     "v6:rules",
     "v6:wallet",
     "v6:external",
+    "kosell:home",
+    "kosell:lots",
 }
 VIEW_PATTERN = re.compile(
     r"(?:auto:event:[a-z_]+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
@@ -79,7 +81,9 @@ def parent_route(route):
         return "auto:replies"
     if route.startswith(("s:pool:", "s:account:", "v6:calendar:")):
         return "s:own-catalog"
-    if route.startswith("x:home:") or route in {"v6:wallet", "s:own-catalog", "s:loyalty"}:
+    if route in {"kosell:lots", "v6:wallet"}:
+        return "kosell:home"
+    if route.startswith("x:home:") or route in {"kosell:home", "s:own-catalog", "s:loyalty"}:
         return "menu:plugins"
     if route.startswith("x:provider:"):
         return "menu:plugins"
@@ -108,11 +112,13 @@ def form_origin(action, current="menu:home"):
     if action.startswith("stock:"):
         return "lot:" + action.split(":", 1)[1]
     if action.startswith("connect:key:"):
-        return current if current in {"connect:smm", "connect:home"} else "connect:home"
+        return current if current in {"connect:smm", "connect:home", "kosell:home"} else "connect:home"
     if action in {"connect:token", "connect:email", "connect:session"}:
         return "connect:playerok"
     if action.startswith("x:new:") or action == "bind:new":
         return "bindings:all" if action == "bind:new" else "x:home:" + action.rsplit(":", 1)[1]
+    if action.startswith("kosell:new:"):
+        return current if current in {"kosell:home", "kosell:lots"} else "kosell:home"
     return view_route(current) or "menu:home"
 
 

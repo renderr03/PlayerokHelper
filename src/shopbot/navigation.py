@@ -1,11 +1,12 @@
 """One editable admin panel; event notifications remain separate messages."""
 
+import asyncio
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 
 from aiogram import BaseMiddleware
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import EditMessageText, SendDocument, SendMessage
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -13,6 +14,7 @@ from .ui_routes import form_origin, navigation_markup, view_route
 from .ui_style import style_message, styled_keyboard
 
 context = ContextVar("panel_navigation", default=None)
+INPUT_DELETE_TIMEOUT = 2
 
 
 def buttons(rows):
@@ -31,6 +33,18 @@ class PanelContext:
     route: str = "menu:home"
     parent: str = "menu:home"
     db: object = None
+    input_message: Message | None = None
+
+    async def clear_input(self):
+        message, self.input_message = self.input_message, None
+        if message:
+            try:
+                async with asyncio.timeout(INPUT_DELETE_TIMEOUT):
+                    await message.delete()
+            except (TelegramAPIError, TimeoutError):
+                # Expired/deleted messages, permissions and transient Telegram
+                # failures must not interrupt saving or rendering the form.
+                pass
 
     def persist(self):
         if self.db:
@@ -107,6 +121,11 @@ class PanelNavigation(BaseMiddleware):
         if action in {"ui:back", "ui:cancel"}:
             parent = view_route(saved.get("parent", "")) or "menu:home"
         panel = PanelContext(state, key, self.panels, anchor, route=route, parent=parent, db=self.db)
+        if isinstance(event, Message) and message.chat.type == "private":
+            if (old_state and not old_state.startswith("ConnectionForm:")) or (message.text or "").split()[
+                0:1
+            ] in [["/start"], ["/menu"]]:
+                panel.input_message = message
         panel.persist()
         token = context.set(panel)
         try:
@@ -170,6 +189,7 @@ class NavigationMessages:
                 method.reply_markup = styled_keyboard(
                     navigation_markup(method.reply_markup, route=panel.route, parent=panel.parent)
                 )
+            await panel.clear_input()
             return await make_request(bot, method)
         current = await state.get_state()
         method.reply_markup = styled_keyboard(
@@ -196,6 +216,9 @@ class NavigationMessages:
             if current:
                 if not is_error or not (await state.get_data()).get("_nav_prompt"):
                     await state.update_data(_nav_prompt=prompt)
+        # Values have been handled and the next screen is prepared. Remove only
+        # this admin's form input; never the panel, event cards or arbitrary chat.
+        await panel.clear_input()
         if panel.anchor:
             edit = EditMessageText(
                 chat_id=method.chat_id,

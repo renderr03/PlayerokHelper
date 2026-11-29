@@ -20,6 +20,7 @@ from .item_reference import item_reference
 from .kosell import KOSell
 from .models import ServiceError, now, rub
 from .navigation import buttons
+from .navigation import context as panel_context
 from .playerok import Playerok
 from .providers import PRESETS
 from .wallets import balance_text
@@ -277,7 +278,13 @@ class AccountUI:
                 + ("KOSell" if preset == "kosell" else PRESETS[preset][2])
                 + ". Его можно получить в личном кабинете поставщика.\n"
                 "Не отправляйте пароль или seed-фразу. Сообщение с ключом будет удалено по возможности.",
-                reply_markup=controls(),
+                reply_markup=controls(
+                    "kosell:home"
+                    if preset == "kosell"
+                    and panel_context.get()
+                    and panel_context.get().parent == "kosell:home"
+                    else "connect:home"
+                ),
             )
         elif (
             data == "connect:visibility"
@@ -413,9 +420,9 @@ class AccountUI:
                             + "\n\nПроверка выполнена автоматически. Выберите лот и товар для выдачи.",
                             reply_markup=buttons(
                                 [
-                                    ("📦 Настроить первый лот", "bind:new"),
+                                    ("➕ Добавить аренду", "kosell:new:kosell"),
                                     ("💱 Выбрать кошелёк", "v6:wallet"),
-                                    ("⚙️ Мой магазин", "setup:home"),
+                                    ("🎮 Товары KOSell", "kosell:home"),
                                     ("🏠 Главное меню", "menu:home"),
                                 ]
                             ),

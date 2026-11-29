@@ -585,7 +585,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                     "⚡ Плагины магазина\n\nВыберите направление и настройте выдачу товаров.",
                     reply_markup=keyboard(
                         [
-                            ("🎮 Аренда KOSell", "v6:wallet"),
+                            ("🎮 Аренда KOSell", "kosell:home"),
                             ("🎮 Свой пул аренды", "s:own-catalog"),
                             ("Telegram Stars", "x:home:stars"),
                             ("SMM-услуги", "x:home:smm"),
@@ -594,6 +594,15 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                         ]
                     ),
                 )
+            if data == "kosell:home":
+                return await self.kosell_menu(message)
+            if data == "kosell:lots":
+                return await self.bindings_menu(message, "kosell_all", state)
+            if data.startswith("kosell:new:"):
+                mode = data.rsplit(":", 1)[1]
+                if mode not in {"kosell", "extend"}:
+                    raise ValueError("Неизвестный тип товара KOSell")
+                return await self.bind_start(message, state, mode=mode)
             if data.startswith("plugin:"):
                 module = data.split(":")[1]
                 return await self.bindings_menu(message, module, state)
@@ -1109,6 +1118,39 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             )
         return await self.catalog(message, state)
 
+    async def kosell_menu(self, message):
+        configured = bool(self.db.get("kosell_token") or getattr(self.engine.kosell, "configured", False))
+        count = self.db.one(
+            "SELECT count(*) n FROM bindings WHERE coalesce(nullif(fulfillment,''),module) IN ('kosell','extend')"
+        )["n"]
+        balance = self.db.get("kosell_balance") or {}
+        await message.answer(
+            "🎮 Аренда KOSell\n\n"
+            "Автовыдача аккаунтов после оплаты на Playerok и продление аренды отдельным товаром.\n\n"
+            f"📦 Настроено товаров: {count}\n"
+            f"💱 Кошелёк для новых закупок: {self.db.get('kosell_currency', 'RUB')}\n"
+            + (
+                "💰 " + balance_text(balance)
+                if balance
+                else "🛍 Выберите товар Playerok и игру KOSell для выдачи."
+                if configured
+                else "🔑 Добавьте ключ KOSell и настройте первый товар."
+            ),
+            reply_markup=keyboard(
+                [
+                    ("📦 Мои товары KOSell", "kosell:lots"),
+                    ("➕ Добавить аренду", "kosell:new:kosell"),
+                    ("🔁 Добавить продление", "kosell:new:extend"),
+                    ("💱 Кошельки и валюта", "v6:wallet"),
+                    (
+                        "🔑 Заменить ключ KOSell" if configured else "🔑 Подключить KOSell",
+                        "connect:key:kosell",
+                    ),
+                    ("‹ Назад", "menu:plugins"),
+                ]
+            ),
+        )
+
     async def lot(self, message, item_id):
         b = self.db.one("SELECT * FROM bindings WHERE item_id=?", (item_id,))
         if not b:
@@ -1150,7 +1192,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             rows.append(("🔗 Пул для продления", f"s:pool-target:{rid}:0"))
         elif b["module"] == "stock":
             rows.append(("📥 Загрузить склад", "stock:" + item_id))
-        rows += [("Настройки сообщений этого лота", "scope:" + item_id), ("‹ Назад", "bindings:all")]
+        parent = "kosell:lots" if b["module"] in {"kosell", "extend"} else "bindings:all"
+        rows += [("Настройки сообщений этого лота", "scope:" + item_id), ("‹ Назад", parent)]
         await message.answer(
             f"{b['title']}\nID: {item_id}\nМодуль: {MODE_NAMES.get(b['fulfillment'] or b['module'], b['module'])}\n"
             + (
@@ -1169,10 +1212,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             reply_markup=keyboard(rows),
         )
 
-    async def bind_start(self, message, state):
+    async def bind_start(self, message, state, *, mode=None):
         await state.clear()
         await state.set_state(Form.binding)
-        await state.update_data(step=0, binding={})
+        await state.update_data(step=0, binding={}, binding_mode=mode)
         await self.shop_lots(message, state, refresh=True)
 
     async def binding_input(self, message, state):
@@ -1264,7 +1307,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 await state.clear()
                 return await self.lot(message, b["item_id"])
             await state.update_data(step=next_step, binding=b)
-            if step == 0 and data.get("binding_mode") in {"stars", "smm"}:
+            if step == 0 and data.get("binding_mode") in {"stars", "smm", "kosell", "extend"}:
                 return await self.binding_input(
                     message.model_copy(update={"text": data["binding_mode"]}).as_(self.bot), state
                 )
