@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.6.4"><img src="https://img.shields.io/badge/Версия-0.6.4-39CDA4" alt="Версия 0.6.4"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.6.5"><img src="https://img.shields.io/badge/Версия-0.6.5-39CDA4" alt="Версия 0.6.5"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -32,6 +32,10 @@
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
+
+## 0.6.5: установка на чистый VPS
+
+Python, venv, pip, Git, curl, сертификаты и системные библиотеки устанавливаются автоматически на Ubuntu 24.04+ и Debian 12+. Одна команда подготавливает сервер, запрашивает токен и ID администратора, затем включает автозапуск. Настройки повторной установки сохраняются. [Инструкция](docs/INSTALLATION.md) · [Отчёт](docs/releases/v0.6.5.md).
 
 ## 0.6.4: SMM без неожиданного снятия продажи
 
@@ -174,12 +178,12 @@ Stars/SMM больше не управляют видимостью объявл
 
 ## Быстрый старт
 
-Нужен Linux с systemd, Python 3.11+, `venv`, `git`, `curl` и доступ root или sudo. Подойдут Ubuntu 24.04 и Debian 12 с установленными зависимостями.
+Нужен VPS с Ubuntu 24.04+ или Debian 12+, работающим systemd и доступом root или sudo. Установщик сам поставит Python 3.11+, venv, pip, Git, curl и сертификаты.
 
 **Арендовать сервер рекомендую [здесь — ExpressHost](https://t.me/ExpressHost_Bot?start=ref_ASqRPBNS).** Реферальная ссылка автора. При выборе сервера проверьте соответствие требованиям выше.
 
 ```bash
-curl --connect-timeout 15 --max-time 120 -fL https://raw.githubusercontent.com/renderr03/PlayerokHelper/main/install.sh | bash
+bash -c 'set -euo pipefail; if ! command -v curl >/dev/null 2>&1 || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then SHOPBOT_SUDO=(); if [ "$(id -u)" != 0 ]; then SHOPBOT_SUDO=(sudo); fi; "${SHOPBOT_SUDO[@]}" apt-get update; "${SHOPBOT_SUDO[@]}" apt-get install -y curl ca-certificates; fi; curl --connect-timeout 15 --max-time 120 -fsSL https://raw.githubusercontent.com/renderr03/PlayerokHelper/main/install.sh | bash'
 ```
 
 1. Введите **токен Telegram-бота** и **ID администратора**. Токен вводится скрыто.

@@ -16,3 +16,11 @@ jobs:
       - run: ruff format --check src tests
       - run: bash -n install.sh start.sh
       - run: pytest -q
+  clean-install:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        distro: ['ubuntu:24.04', 'debian:12-slim', 'debian:13-slim']
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --progress=plain --build-arg BASE=${{ matrix.distro }} --file tests/installer/Dockerfile .

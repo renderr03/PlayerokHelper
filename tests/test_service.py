@@ -173,15 +173,26 @@ def test_shell_installer_defaults_to_service_but_can_opt_out(tmp_path, mode, exp
     directory = tmp_path / "installer"
     (directory / "src/shopbot").mkdir(parents=True)
     (directory / "pyproject.toml").touch()
-    shutil.copyfile(Path(__file__).parents[1] / "install.sh", directory / "install.sh")
+    systemd = tmp_path / "systemd"
+    systemd.mkdir()
+    script = (Path(__file__).parents[1] / "install.sh").read_text()
+    (directory / "install.sh").write_text(script.replace("/run/systemd/system", str(systemd)))
     binary = directory / ".venv/bin"
     binary.mkdir(parents=True)
-    (binary / "python").write_text('#!/bin/sh\nprintf "pip\\n" >> "$SHOPBOT_TEST_LOG"\n')
+    (binary / "python").write_text(
+        '#!/bin/sh\n[ "$3" = "--version" ] && exit 0\nprintf "pip\\n" >> "$SHOPBOT_TEST_LOG"\n'
+    )
+    (binary / "systemctl").write_text("#!/bin/sh\nexit 0\n")
     (binary / "playerokhelper").write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$SHOPBOT_TEST_LOG"\n')
     for executable in binary.iterdir():
         executable.chmod(0o755)
     log = tmp_path / "calls.log"
-    env = dict(os.environ, SHOPBOT_TEST_LOG=str(log), SHOPBOT_PYTHON=sys.executable)
+    env = dict(
+        os.environ,
+        SHOPBOT_TEST_LOG=str(log),
+        SHOPBOT_PYTHON=sys.executable,
+        PATH=str(binary) + os.pathsep + os.environ["PATH"],
+    )
     env.pop("SHOPBOT_AUTOSTART", None)
     if mode is not None:
         env["SHOPBOT_AUTOSTART"] = mode
