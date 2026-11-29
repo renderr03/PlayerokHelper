@@ -160,8 +160,65 @@ def workflow_diagnostics(db):
         or re.fullmatch(r"playerok_(?:visibility_)?http_[45][0-9]{2}", error)
     ):
         safe_error = error
+    orders = []
+    for row in db.all(
+        "SELECT id,item_id,module,stage,market_status,historical FROM orders ORDER BY created_at DESC LIMIT 20"
+    ):
+        if not all(
+            isinstance(row[k], str)
+            and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", row[k])
+            for k in ("id", "item_id")
+        ):
+            continue
+        if row["stage"] not in {
+            "new",
+            "ignored",
+            "historical",
+            "delivered",
+            "failed",
+            "review",
+            "cancelled",
+            "preparing",
+            "sending",
+            "wait_selection",
+            "extension_ready",
+            "rent_pending",
+            "extending",
+            "creating_delivery",
+            "external_wait",
+            "external_confirm",
+            "external_pending",
+        } or row["market_status"] not in {
+            "PAID",
+            "PENDING",
+            "SENT",
+            "CONFIRMED",
+            "CONFIRMED_AUTOMATICALLY",
+            "ROLLED_BACK",
+        }:
+            continue
+        binding = db.one("SELECT module,fulfillment,paused FROM bindings WHERE item_id=?", (row["item_id"],))
+        mode = (binding["fulfillment"] or binding["module"]) if binding else None
+        if mode not in {"stock", "kosell", "extend", "own_rent", "own_extend", "stars", "smm"}:
+            mode = None
+        orders.append(
+            {
+                "order_id": row["id"],
+                "item_id": row["item_id"],
+                "stage": row["stage"],
+                "market_status": row["market_status"],
+                "historical": bool(row["historical"]),
+                "binding_found": binding is not None,
+                "order_mode": row["module"]
+                if row["module"] in {"stock", "kosell", "extend", "own_rent", "own_extend", "stars", "smm"}
+                else None,
+                "binding_mode": mode,
+                "delivery_paused": bool(binding["paused"]) if binding else None,
+            }
+        )
     return {
         "lots": lots,
+        "orders": orders,
         "visibility": {
             "pending": bool(pending),
             "last_error": safe_error,

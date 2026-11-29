@@ -13,6 +13,7 @@ from urllib.parse import quote
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .analytics import Analytics
+from .platform_events import display_text
 
 
 def clip(value, units):
@@ -89,12 +90,14 @@ class Cards:
         actions = []
         if order["stage"] == "delivered" and not order["problem"] and order["market_status"] == "PAID":
             actions.append(("✅ Подтвердить", "card:sent:" + rid))
-        if order["market_status"] != "ROLLED_BACK":
+        if order["market_status"] in {"PAID", "SENT"}:
             actions.append(("↩️ Возврат", "card:refund:" + rid))
         result = [actions] if actions else []
         row = [("🧾 Заказ", "card:order:" + rid)]
         if self.db.one("SELECT item_id FROM bindings WHERE item_id=?", (order["item_id"],)):
             row.append(("📦 Лот", "card:lot:" + rid))
+        if order["stage"] == "ignored":
+            row.append(("🧩 Привязка товара", "card:binding:" + rid))
         result.append(row)
         return result
 
@@ -114,7 +117,7 @@ class Cards:
                     local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
                 ).timestamp()
                 number = self.db.one(
-                    "SELECT count(*) n FROM orders WHERE historical=0 AND module IS NOT NULL AND created_at>=? AND created_at<? AND (created_at<? OR (created_at=? AND rowid<=?))",
+                    "SELECT count(*) n FROM orders WHERE historical=0 AND created_at>=? AND created_at<? AND (created_at<? OR (created_at=? AND rowid<=?))",
                     (start, end, order["created_at"], order["created_at"], order["rid"]),
                 )["n"]
                 self.db.set("order_number:" + order_id, number)
@@ -128,6 +131,12 @@ class Cards:
             title = "↩️ Возврат средств по заказу"
         elif kind == "details":
             title = "🧾 Заказ"
+        elif kind == "confirmed":
+            title = "✅ Подтверждение сделки"
+        elif kind == "review":
+            title = "⭐ Отзыв покупателя"
+        elif kind == "sent":
+            title = "📤 Товар отправлен"
         else:
             title = "📦 Заказ выдан"
         item = order["item_id"]
@@ -141,8 +150,23 @@ class Cards:
             f"<b>Товар:</b> {product}\n<b>Сумма:</b> {price(order['price'])}\n"
             f"<b>Покупатель:</b> {self.buyer(order)}\n\n"
             f"<b>Ссылка на чат:</b> {link('Открыть чат', 'chats/' + quote(chat_id, safe=''))}\n"
-            f"<b>Заказ:</b> {safe(order_id, 80)}"
+            f"<b>Заказ:</b> {link('Открыть заказ', 'deal/' + quote(order_id, safe=''))}"
         )
+        if kind in {"confirmed", "review"}:
+            if order["rating"] is None:
+                text += "\n\n<b>⭐ Отзыв покупателя:</b> пока нет.\nОткройте чат, чтобы попросить покупателя поделиться впечатлениями."
+            else:
+                text += f"\n\n<b>Оценка:</b> {safe(order['rating'], 10)} ⭐"
+                cached = self.db.get("order_review:" + order_id)
+                if cached:
+                    review = json.loads(self.db.decrypt(cached))
+                    if review.get("text"):
+                        text += "\n\n<b>Текст отзыва:</b>\n" + safe(review["text"], 2500)
+            return Card(text, markup([[("🧾 Заказ", "card:order:" + str(order["rid"]))]]))
+        if kind == "new" and order["stage"] == "ignored":
+            text += (
+                "\n\n🧩 При получении заказа привязка к автовыдаче не найдена. Откройте «Привязка товара»."
+            )
         return Card(text, markup(self.chat_keys(chat_id, order)))
 
     def message(self, payload):
@@ -160,12 +184,13 @@ class Cards:
         )
         identity = order or ({"buyer_name": data["buyer_name"]} if data.get("buyer_name") else None)
         buyer = self.buyer(identity, data.get("buyer_id") or "не указан")
-        system = data.get("source") == "playerok"
+        shown = display_text(data["text"])
+        system = data.get("source") == "playerok" or shown != data["text"]
         header = "📣 Новое сообщение от Playerok" if system else "✉️ Новое сообщение от клиента"
         text = (
             f"<b>{header}</b>\nдля <b>{self.seller()}</b>\n\n"
             + ("" if system else f"<b>Покупатель:</b> {buyer}\n\n")
-            + safe(data["text"], 1200)
+            + safe(shown, 1200)
             + "\n\n"
             + f"<b>Ссылка на чат:</b> {link('Открыть чат', 'chats/' + quote(chat_id, safe=''))}"
         )
@@ -217,6 +242,8 @@ class Cards:
             return None
         if action == "lot":
             return "lot:" + order["item_id"]
+        if action == "binding":
+            return "orderbinding:" + rid
         if action in {"order", "sent", "refund"}:
             return action + ":" + order["id"]
         return None

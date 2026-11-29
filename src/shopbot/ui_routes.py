@@ -43,7 +43,7 @@ VIEWS = {
     "own:lots",
 }
 VIEW_PATTERN = re.compile(
-    r"(?:auto:event:[a-z_]+|product:(?:delivery|promotion|details):\d+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
+    r"(?:auto:event:[a-z_]+|product:(?:delivery|promotion|details):\d+|orderbinding:\d+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
     r"s:(?:inbox:[a-z]+:\d+|chat:\d+|pool:\d+:\d+|account:\d+)|"
     r"x:(?:home:(?:stars|smm)|catalog:(?:stars|smm)|provider:\d+|orders:(?:stars|smm):\d+|order:\d+|services:\d+:\d+)|"
     r"v6:(?:templates:\d+|template:[a-f0-9]{12}|customers:\d+|customer:\d+|calendar:[17]:\d+|"
@@ -76,7 +76,7 @@ def parent_route(route):
         return "product:details:" + route.rsplit(":", 1)[1]
     if route.startswith("lot:") or route.startswith(("v6:template", "v6:price")):
         return "bindings:all"
-    if route.startswith("order:"):
+    if route.startswith(("order:", "orderbinding:")):
         return "orders:0"
     if route.startswith("v6:customers:") or route.startswith("orders:") or route == "menu:attention":
         return "menu:profile"

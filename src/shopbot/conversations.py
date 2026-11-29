@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 
 from .engine import Engine
 from .loyalty import Loyalty
 from .models import Message, ServiceError, now
+from .platform_events import LABELS, display_text, event_name
 from .scenarios import execute as run_scenario
 
 
@@ -47,6 +49,13 @@ class Conversations:
         )
 
     async def handle(self, message: Message):
+        event = event_name(message.event, message.text)
+        if event and not message.auto_response:
+            await self.platform_message(message, event)
+            return
+        shown = display_text(message.text)
+        if shown != message.text and not message.auto_response:
+            message = replace(message, text=shown, system=True)
         self.cache_message(message)
         if self.db.one("SELECT id FROM events WHERE id=?", ("message:" + message.id,)):
             return
@@ -161,6 +170,57 @@ class Conversations:
         if matching:
             rule = matching[0]
             self.cooldown_reply(message, rule["reply"], "rule:" + rule["phrase"], 60)
+        self.done(message)
+
+    async def platform_message(self, message, event):
+        if self.db.one("SELECT id FROM events WHERE id=?", ("message:" + message.id,)):
+            return
+        text = "ℹ️ Служебное уведомление Playerok. Статус заказа обновляется автоматически."
+        matched = False
+        if message.created_at >= self.db.get("cutoff", now()):
+            deal_id = message.deal_id
+            if not deal_id:
+                rows = self.db.all("SELECT id FROM orders WHERE chat_id=? LIMIT 2", (message.chat_id,))
+                deal_id = rows[0]["id"] if len(rows) == 1 else ""
+            if deal_id:
+                try:
+                    fresh = await self.engine.market.deal(deal_id)
+                    if fresh.chat_id == message.chat_id:
+                        self.engine.accept(fresh)
+                        matched = (
+                            event == "ITEM_PAID"
+                            and fresh.status == "PAID"
+                            or event == "ITEM_SENT"
+                            and fresh.status == "SENT"
+                            or event in {"DEAL_CONFIRMED", "DEAL_CONFIRMED_AUTOMATICALLY"}
+                            and fresh.status in {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
+                            or event == "DEAL_ROLLED_BACK"
+                            and fresh.status == "ROLLED_BACK"
+                            or event == "DEAL_HAS_PROBLEM"
+                            and fresh.problem
+                            or event == "DEAL_PROBLEM_RESOLVED"
+                            and not fresh.problem
+                            or event in {"NEW_REVIEW", "TESTIMONIAL_CREATED"}
+                            and fresh.rating is not None
+                        )
+                except (ServiceError, TimeoutError, ValueError, KeyError):
+                    pass
+            if not matched or event in {"DEAL_HAS_PROBLEM", "DEAL_PROBLEM_RESOLVED"}:
+                self.db.notify(
+                    json.dumps(
+                        {
+                            "chat_id": message.chat_id,
+                            "text": LABELS[event] if matched else text,
+                            "source": "playerok",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "system:" + message.id,
+                    purpose="card:message",
+                )
+        self.cache_message(
+            replace(message, text=LABELS[event] if matched else text, system=True, event=event)
+        )
         self.done(message)
 
     def done(self, message):

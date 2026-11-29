@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from .models import Deal, Message, ServiceError, rub, timestamp
+from .platform_events import event_name
 from .playerok_transport import PlayerokTransport
 
 CONTRACT_NAMES = {
@@ -318,6 +319,7 @@ class Playerok:
             problem=bool(d.get("hasProblem")),
             rating=testimonial.get("rating"),
             completed_at=timestamp(d["completedAt"]) if d.get("completedAt") else None,
+            review_text=str(testimonial.get("text") or "")[:3000],
         )
 
     async def messages(self, chat_id: str, since: float = 0) -> list[Message]:
@@ -344,9 +346,13 @@ class Playerok:
                         (d.get("user") or {}).get("id", ""),
                         d.get("text") or "",
                         created,
-                        bool(d.get("event") or d.get("isAutoResponse")),
+                        bool(
+                            d.get("event") or d.get("isAutoResponse") or event_name(text=d.get("text") or "")
+                        ),
                         str((d.get("user") or {}).get("username") or "")[:80],
                         bool(d.get("isAutoResponse")),
+                        event_name(d.get("event"), d.get("text") or ""),
+                        str((d.get("deal") or {}).get("id") or "")[:128],
                     )
                 )
             if rows and all(timestamp(d["createdAt"]) < since for d in rows):

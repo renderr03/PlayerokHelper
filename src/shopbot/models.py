@@ -46,6 +46,7 @@ class Deal:
     problem: bool = False
     rating: int | None = None
     completed_at: float | None = None
+    review_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,8 @@ class Message:
     system: bool = False
     user_name: str = ""
     auto_response: bool = False
+    event: str = ""
+    deal_id: str = ""
 
 
 class ServiceError(Exception):

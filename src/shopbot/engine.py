@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -33,6 +34,7 @@ class Engine:
     def update(self, order_id: str, **fields):
         allowed = {
             "stage",
+            "module",
             "rental_uid",
             "rental_number",
             "expires_at",
@@ -53,6 +55,16 @@ class Engine:
     def accept(self, deal: Deal, *, historical=False):
         old = self.order(deal.id)
         binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (deal.item_id,))
+        old_review = self.db.get("order_review:" + deal.id)
+        review_value = json.dumps({"text": deal.review_text, "rating": deal.rating}, ensure_ascii=False)
+        previous_review = self.db.decrypt(old_review) if old_review else None
+        review_changed = deal.rating is not None and (
+            old is None
+            or old["rating"] != deal.rating
+            or (deal.review_text is not None and previous_review != review_value)
+        )
+        if deal.review_text is not None and previous_review != review_value:
+            self.db.set("order_review:" + deal.id, self.db.encrypt(review_value))
         if old is None:
             cutoff = self.db.get("cutoff", now())
             # Importing history must not suppress an active paid order that arrived
@@ -85,12 +97,18 @@ class Engine:
                     now(),
                 ),
             )
-            if stage == "new":
+            if stage in {"new", "ignored"}:
                 self.db.notify(
                     f"Новый заказ {deal.id}\n{deal.title}\n{money(deal.price)}",
                     f"order:{deal.id}",
                     deal.id,
-                    purpose="card:order:new",
+                    purpose=(
+                        "card:order:confirmed"
+                        if deal.status in CONFIRMED
+                        else "card:order:sent"
+                        if deal.status == "SENT"
+                        else "card:order:new"
+                    ),
                 )
         else:
             self.db.execute(
@@ -110,6 +128,42 @@ class Engine:
                     self.db.notify(f"Проблема по заказу {deal.id}", f"problem:{deal.id}")
                 if deal.status in CONFIRMED and old["market_status"] not in CONFIRMED:
                     self.schedule(deal.id, "review_reminder", now() + 3600)
+                    self.db.notify(
+                        "Покупатель подтвердил получение.",
+                        "order-confirmed:" + deal.id,
+                        deal.id,
+                        purpose="card:order:confirmed",
+                    )
+                if deal.status == "SENT" and old["market_status"] != "SENT":
+                    self.db.notify(
+                        "Товар отправлен покупателю.",
+                        "order-sent:" + deal.id,
+                        deal.id,
+                        purpose="card:order:sent",
+                    )
+            if (
+                old["stage"] == "ignored"
+                and old["item_id"] == deal.item_id
+                and binding
+                and not binding["paused"]
+                and not old["historical"]
+                and not historical
+                and deal.status == "PAID"
+                and not deal.problem
+                and self.untouched_order(old)
+            ):
+                self.update(
+                    deal.id, stage="new", module=binding.get("fulfillment") or binding["module"], error=None
+                )
+                self.db.audit("ignored_paid_order_resumed", deal.id)
+        if review_changed and not self.order(deal.id)["historical"]:
+            fingerprint = hashlib.sha256(review_value.encode()).hexdigest()[:20]
+            self.db.notify(
+                "Покупатель оставил отзыв.",
+                "order-review:" + deal.id + ":" + fingerprint,
+                deal.id,
+                purpose="card:order:review",
+            )
         if deal.status == "ROLLED_BACK":
             self.db.execute(
                 "UPDATE jobs SET state='cancelled' WHERE order_id=? AND state='pending'", (deal.id,)
@@ -133,6 +187,34 @@ class Engine:
                 "UPDATE jobs SET state='cancelled' WHERE order_id=? AND state='pending'", (deal.id,)
             )
         return self.order(deal.id)
+
+    def untouched_order(self, row):
+        """Only an unpaid-to-provider, unexposed order may re-enter automation."""
+        if row["module"] is not None or any(
+            row.get(k) is not None
+            for k in (
+                "cost",
+                "rental_uid",
+                "rental_number",
+                "delivered_at",
+                "request_json",
+                "idem_key",
+                "target_order_id",
+            )
+        ):
+            return False
+        for table, column in [
+            ("provider_orders", "order_id"),
+            ("stock", "order_id"),
+            ("own_leases", "order_id"),
+            ("own_extensions", "order_id"),
+            ("expenses", "order_id"),
+        ]:
+            if self.db.one(f"SELECT 1 FROM {table} WHERE {column}=? LIMIT 1", (row["id"],)):
+                return False
+        return not self.db.one(
+            "SELECT 1 FROM outbox WHERE order_id=? AND channel='playerok' LIMIT 1", (row["id"],)
+        )
 
     def event_text(self, name: str, order: dict, suffix: str):
         if self.db.feature(name, order["item_id"]):

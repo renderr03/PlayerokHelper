@@ -773,6 +773,34 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 )
             if data.startswith("orders:"):
                 return await self.orders(message, max(0, int(data.split(":")[1])))
+            if data.startswith("orderbinding:"):
+                rid = int(data.split(":")[1])
+                row = self.db.one("SELECT * FROM orders WHERE rowid=?", (rid,))
+                if not row:
+                    return await message.answer("Заказ больше не доступен.")
+                binding = self.db.one(
+                    "SELECT module,fulfillment,paused FROM bindings WHERE item_id=?", (row["item_id"],)
+                )
+                text = "🧩 Привязка товара\n\nID товара в заказе: " + row["item_id"]
+                text += (
+                    "\n\nДля этого ID сохранена настройка выдачи."
+                    if binding
+                    else "\n\nЭтот товар не добавлен в автовыдачу. Настройка другого объявления с таким же названием к нему не применяется."
+                )
+                if binding:
+                    text += "\nВыдача: " + ("на паузе" if binding["paused"] else "включена")
+                text += "\n\nУже отправленные, подтверждённые и возвращённые покупки повторно не закупаются."
+                return await message.answer(
+                    text,
+                    reply_markup=keyboard(
+                        [
+                            ("⚙️ Настройки товара", "lot:" + row["item_id"])
+                            if binding
+                            else ("📦 Мои товары", "bindings:all"),
+                            ("‹ К заказу", "order:" + row["id"]),
+                        ]
+                    ),
+                )
             if data.startswith("attention-orders:"):
                 return await self.orders(message, max(0, int(data.split(":")[1])), attention=True)
             if data.startswith("order:"):
@@ -1596,9 +1624,9 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         ):
             rid = self.db.one("SELECT rowid rid FROM orders WHERE id=?", (order_id,))["rid"]
             rows.append(("Внешний заказ и сверка", f"x:order:{rid}"))
-        if row["stage"] == "delivered":
+        if row["stage"] == "delivered" and row["market_status"] == "PAID" and not row["problem"]:
             rows.append(("✅ Отметить выполнение", "sent:" + order_id))
-        if row["market_status"] != "ROLLED_BACK":
+        if row["market_status"] in {"PAID", "SENT"}:
             rows.append(("↩ Возврат", "refund:" + order_id))
         if row["stage"] == "failed" and (
             row["module"] not in {"stars", "smm"}
@@ -1634,7 +1662,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             "review": "⏸ Обработка приостановлена",
             "failed": "⚠️ Ошибка обработки",
             "historical": "Из истории",
-            "ignored": "Нет настроенной выдачи",
+            "ignored": "Не запущена при обнаружении заказа",
             "wait_selection": "Ожидается выбор покупателя",
             "extending": "Продление аренды",
             "extension_ready": "Готов к продлению",
@@ -1645,6 +1673,11 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         )
         if row["error"]:
             text += "\n\n<b>Следующий шаг:</b> " + safe_html(issue_text(row["error"]), 350)
+        if row["stage"] == "ignored":
+            rid = self.db.one("SELECT rowid rid FROM orders WHERE id=?", (row["id"],))["rid"]
+            markup.inline_keyboard.insert(
+                0, [InlineKeyboardButton(text="🧩 Привязка товара", callback_data=f"orderbinding:{rid}")]
+            )
         await message.answer(text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup)
 
     def parse_filters(self, text):
