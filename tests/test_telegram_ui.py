@@ -285,7 +285,8 @@ async def test_updates_menu_confirmation_cancel_and_auth(panel, monkeypatch):
     await send(callback=callback)
     assert "Предложение устарело" in session.calls[-1].text
     await ui.send_admin("42", "release", purpose="update")
-    assert session.calls[-1].reply_markup.inline_keyboard[0][0].text == "⬆️ Обновить бота"
+    assert session.calls[-1].reply_markup.inline_keyboard[0][0].text == "📋 Версия и обновления"
+    assert "menu:home" in callbacks(session.calls[-1])
 
 
 async def test_maintenance_rejects_callbacks_and_messages(panel):

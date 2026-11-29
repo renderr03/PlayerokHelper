@@ -22,7 +22,8 @@ class ShopForm(StatesGroup):
     upload = State()
 
 
-BACK = [("‹ Инструменты магазина", "v6:home"), ("✖ Отменить", "ui:cancel")]
+BACK = [("‹ Назад", "ui:back"), ("✖ Отменить", "ui:cancel")]
+CATALOG_BATCH_PAGES = 10
 
 
 class ShopUI:
@@ -37,21 +38,32 @@ class ShopUI:
             raise ValueError("Лот не найден")
         return row
 
-    async def shop_lots(self, message, state, page=0, refresh=False):
+    async def shop_lots(self, message, state, page=0, refresh=False, more=False):
         from .telegram_ui import Form
 
         context = await state.get_data()
         rows = context.get("market_catalog")
-        if refresh or rows is None:
+        error = context.get("market_catalog_error")
+        cursor = context.get("market_catalog_cursor")
+        if more and not cursor:
+            more = False
+        if refresh or rows is None or more:
             await message.answer("⏳ Загружаю ваши товары…")
-            rows = []
+            rows, error = list(rows or []) if more else [], None
+            cursor = cursor if more else None
             try:
                 proxy = self.managed("market")
                 async with proxy.request():
                     market = proxy.current
+                    owner = context.get("market_catalog_owner")
+                    if more and owner != market.user_id:
+                        rows, cursor, more = [], None, False
                     async with asyncio.timeout(20):
-                        async for item in market.own_items():
-                            if (item.get("user") or {}).get("id") == market.user_id:
+
+                        def append(item):
+                            if (item.get("user") or {}).get("id") == market.user_id and item[
+                                "id"
+                            ] not in seen:
                                 rows.append(
                                     {
                                         "id": item["id"],
@@ -59,29 +71,79 @@ class ShopUI:
                                         "status": item.get("status"),
                                     }
                                 )
-                            if len(rows) >= 2000:
-                                break
-            except (ServiceError, TimeoutError, AttributeError):
-                rows = []
-            await state.update_data(market_catalog=rows, market_catalog_at=now())
+                                seen.add(item["id"])
+
+                        seen = {r["id"] for r in rows}
+                        if callable(getattr(type(market), "own_items_page", None)):
+                            visited = set(context.get("market_catalog_cursors", []) if more else [])
+                            for _ in range(CATALOG_BATCH_PAGES):
+                                chunk, next_cursor = await market.own_items_page(cursor)
+                                if next_cursor is not None and (
+                                    next_cursor == cursor or next_cursor in visited
+                                ):
+                                    raise ServiceError("playerok_pagination_loop")
+                                for item in chunk:
+                                    append(item)
+                                if cursor:
+                                    visited.add(cursor)
+                                cursor = next_cursor
+                                await state.update_data(
+                                    market_catalog_cursor=cursor,
+                                    market_catalog_cursors=list(visited),
+                                    market_catalog_owner=market.user_id,
+                                )
+                                if not cursor:
+                                    break
+                        else:
+                            async for item in market.own_items():
+                                append(item)
+                    await state.update_data(market_catalog_owner=market.user_id)
+            except (ServiceError, TimeoutError, AttributeError, ValueError, KeyError, TypeError) as exc:
+                error = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            await state.update_data(
+                market_catalog=rows,
+                market_catalog_at=now(),
+                market_catalog_error=error,
+                market_catalog_cursor=cursor,
+            )
         query = context.get("market_query", "").casefold()
         indexed = [(i, r) for i, r in enumerate(rows) if query in r["name"].casefold()]
         page = max(0, min(page, max(0, (len(indexed) - 1) // 15)))
         await state.set_state(Form.binding)
         await state.update_data(step=0, binding={}, catalog_title=None)
         keys = [(r["name"][:38], f"v6:picklot:{i}") for i, r in indexed[page * 15 : (page + 1) * 15]]
+        if rows:
+            keys.append(("🔎 Найти товар", "v6:lotsearch"))
+        if query:
+            keys.append(("✖ Сбросить поиск", "v6:lotsearch-clear"))
         keys += [
-            ("🔎 Найти товар", "v6:lotsearch"),
             ("🔄 Загрузить заново", "v6:lots:refresh"),
             ("🔗 Ввести ссылку", "v6:lotmanual"),
         ]
+        if cursor:
+            keys.append(("📥 Загрузить ещё", "v6:lots:more"))
         if page:
             keys.append(("←", f"v6:lots:{page - 1}"))
         if (page + 1) * 15 < len(indexed):
             keys.append(("→", f"v6:lots:{page + 1}"))
         keys += BACK
+        notice = (
+            "⚠️ Загружена часть товаров. Повторите загрузку или введите ссылку."
+            if error and rows
+            else "⏱ Playerok не ответил вовремя. Повторите загрузку или введите ссылку."
+            if error == "timeout"
+            else "⚠️ Не удалось загрузить товары Playerok. Повторите загрузку или введите ссылку."
+            if error
+            else "🔎 По этому запросу ничего не найдено. Измените или сбросьте поиск."
+            if rows and not indexed
+            else "📦 На Playerok пока нет товаров. Создайте товар на площадке или введите ссылку на существующий."
+            if not rows
+            else "Выберите свой товар для настройки выдачи."
+        )
+        if cursor:
+            notice += "\n📥 Есть ещё товары. Поиск выполняется среди загруженных; нажмите «Загрузить ещё» для продолжения."
         await message.answer(
-            f"🛍 Ваши товары · {len(indexed)} · страница {page + 1}\nВыберите товар. Если список недоступен, используйте обычную ссылку.",
+            f"🛍 Товары Playerok · {len(indexed)} · страница {page + 1}\n\n" + notice,
             reply_markup=buttons(keys),
         )
 
@@ -298,6 +360,25 @@ class ShopUI:
             ),
         )
 
+    async def wallet_view(self, message, balance, notice=None):
+        from .wallets import balance_text
+
+        await message.answer(
+            "💱 Кошельки KOSell\n\n"
+            + balance_text(balance)
+            + "\nОплата новых операций: "
+            + self.db.get("kosell_currency", "RUB")
+            + "\nКошельки не складываются. Лимит закупки задаётся в рублях по расчёту поставщика."
+            + ("\n\n" + notice if notice else ""),
+            reply_markup=buttons(
+                [
+                    ("Оплачивать RUB", "v6:pay:RUB"),
+                    ("Оплачивать USD", "v6:pay:USD"),
+                    ("‹ Назад", "kosell:home"),
+                ]
+            ),
+        )
+
     async def shop_callback(self, message, data, state):
         if not data.startswith("v6:"):
             return False
@@ -310,7 +391,12 @@ class ShopUI:
             if action == "home":
                 await self.shop_home(message, state)
             elif action == "lots":
-                await self.shop_lots(message, state, int(p[2]) if p[2].isdigit() else 0, p[2] == "refresh")
+                await self.shop_lots(
+                    message, state, int(p[2]) if p[2].isdigit() else 0, p[2] == "refresh", p[2] == "more"
+                )
+            elif action == "lotsearch-clear":
+                await state.update_data(market_query="")
+                await self.shop_lots(message, state)
             elif action == "lotmanual":
                 from .telegram_ui import Form
 
@@ -585,31 +671,21 @@ class ShopUI:
                     raise ValueError("Неизвестный пакет")
                 await self.external_value(message, state, "x:new_quantity", p[2], context)
             elif action == "wallet":
-                from .wallets import balance_text
-
                 async with asyncio.timeout(15):
                     balance = await self.engine.kosell.balance()
                 self.db.set("kosell_balance", balance)
-                await message.answer(
-                    "💱 Кошельки KOSell\n\n"
-                    + balance_text(balance)
-                    + "\nОплата новых операций: "
-                    + self.db.get("kosell_currency", "RUB")
-                    + "\nКошельки не складываются. Лимит закупки задаётся в рублях по расчёту поставщика.",
-                    reply_markup=buttons(
-                        [("Оплачивать RUB", "v6:pay:RUB"), ("Оплачивать USD", "v6:pay:USD"), *BACK]
-                    ),
-                )
+                await self.wallet_view(message, balance)
             elif action == "pay":
                 if p[2] not in {"RUB", "USD"}:
                     raise ValueError("Неверная валюта")
                 self.db.set("kosell_currency", p[2])
                 self.db.set("last_readiness", 0)
-                await message.answer(
-                    "✅ Для новых закупок и продлений выбран кошелёк "
+                await self.wallet_view(
+                    message,
+                    self.db.get("kosell_balance") or {},
+                    notice="✅ Для новых закупок и продлений выбран кошелёк "
                     + p[2]
                     + ". Уже отправленные операции сохраняют прежнюю валюту.",
-                    reply_markup=buttons(BACK),
                 )
             elif action == "rules":
                 rows = self.db.all("SELECT id,name,enabled FROM automation_rules ORDER BY priority DESC,id")

@@ -34,6 +34,29 @@ def buttons(rows):
 
 
 class SellerUI:
+    async def own_home(self, message):
+        counts = {
+            r["fulfillment"]: r["n"]
+            for r in self.db.all(
+                "SELECT fulfillment,count(*) n FROM bindings WHERE fulfillment IN ('own_rent','own_extend') GROUP BY fulfillment"
+            )
+        }
+        free = self.db.one("SELECT count(*) n FROM own_accounts WHERE state='free'")["n"]
+        await message.answer(
+            "🎮 Своя аренда\n\nВаши аккаунты, аренды и продления в одном разделе.\n\n"
+            f"📦 Арендных товаров: {counts.get('own_rent', 0)}\n🔁 Продлений: {counts.get('own_extend', 0)}\n"
+            f"🔑 Свободных аккаунтов: {free}\n\nПосле аренды смените доступ и подтвердите готовность аккаунта.",
+            reply_markup=buttons(
+                [
+                    ("📦 Мои товары", "own:lots"),
+                    ("➕ Добавить аренду", "own:new:own_rent"),
+                    ("🔁 Добавить продление", "own:new:own_extend"),
+                    ("📅 Календарь аренды", "v6:calendar:7:0"),
+                    ("‹ Назад", "menu:plugins"),
+                ]
+            ),
+        )
+
     async def seller_prompt(self, message, state, key, prompt, **context):
         from .telegram_ui import Form
 
@@ -133,8 +156,14 @@ class SellerUI:
 
     async def catalog(self, message, state, *, page=None, module=None, role=None):
         context = await state.get_data() if state else {}
-        cat = context.get("catalog", {"module": "", "status": "all", "search": "", "page": 0, "role": "lot"})
+        cat = dict(
+            context.get("catalog", {"module": "", "status": "all", "search": "", "page": 0, "role": "lot"})
+        )
         if module is not None:
+            if module != cat["module"]:
+                context.update(selected_lots=[], catalog_select=False)
+                if state:
+                    await state.update_data(selected_lots=[], catalog_select=False)
             cat.update(module=module, page=0)
         if page is not None:
             cat["page"] = max(0, page)
@@ -143,9 +172,14 @@ class SellerUI:
         clauses, args = ["1=1"], []
         if cat["module"] == "kosell_all":
             clauses.append("coalesce(nullif(fulfillment,''),module) IN ('kosell','extend')")
+        elif cat["module"] == "own_all":
+            clauses.append("fulfillment IN ('own_rent','own_extend')")
         elif cat["module"]:
             clauses.append("coalesce(nullif(fulfillment,''),module)=?")
             args.append(cat["module"])
+        total = self.db.one("SELECT count(*) n FROM bindings WHERE " + " AND ".join(clauses), tuple(args))[
+            "n"
+        ]
         if cat["search"]:
             clauses.append("(instr(casefold(title),?)>0 OR instr(casefold(item_id),?)>0)")
             args += [cat["search"].casefold()] * 2
@@ -163,6 +197,7 @@ class SellerUI:
             (*args, cat["page"] * 20),
         )
         selected = context.get("selected_lots", [])
+        selecting = context.get("catalog_select", False)
         if state:
             await state.update_data(catalog=cat, catalog_page=[r["item_id"] for r in rows])
         keyboard = []
@@ -176,7 +211,7 @@ class SellerUI:
                     callback_data=callback,
                 )
             ]
-            if cat["role"] == "lot":
+            if cat["role"] == "lot" and selecting:
                 line.append(
                     InlineKeyboardButton(
                         text="☑" if row["item_id"] in selected else "☐",
@@ -184,32 +219,42 @@ class SellerUI:
                     )
                 )
             keyboard.append(line)
-        controls = [
-            ("🔎 Найти", "s:search"),
-            ("Все", "s:filter:all"),
-            ("Пауза", "s:filter:paused"),
-            ("Скрыты ботом", "s:filter:hidden"),
-        ]
+        controls = [("🔎 Найти товар", "s:search"), ("🎯 Фильтры", "s:filters")] if total else []
+        if cat["search"]:
+            controls.append(("✖ Сбросить поиск", "s:search-clear"))
+        if cat["status"] != "all":
+            controls.append(("📦 Показать все", "s:filter:all"))
         if cat["page"]:
             controls.append(("←", f"s:page:{cat['page'] - 1}"))
         if (cat["page"] + 1) * 20 < count:
             controls.append(("→", f"s:page:{cat['page'] + 1}"))
         if cat["role"] == "lot":
-            controls += [
-                ("Выбрать страницу", "s:select-page"),
-                (f"Изменить выбранные ({len(selected)})", "s:bulk"),
-                ("Снять выбор", "s:clear"),
-                (
-                    "➕ Добавить аренду" if cat["module"] == "kosell_all" else "➕ Привязать лот",
-                    "kosell:new:kosell" if cat["module"] == "kosell_all" else "bind:new",
-                ),
-            ]
+            add_label, add_action = {
+                "kosell_all": ("➕ Добавить аренду", "kosell:new:kosell"),
+                "stars": ("➕ Добавить лот Stars", "x:new:stars"),
+                "smm": ("➕ Добавить лот SMM", "x:new:smm"),
+                "own_all": ("➕ Добавить аренду", "own:new:own_rent"),
+            }.get(cat["module"], ("➕ Привязать лот", "bind:new"))
+            if selecting:
+                if rows:
+                    controls.append(("☑ Выбрать страницу", "s:select-page"))
+                if selected:
+                    controls += [
+                        (f"⚙️ Изменить выбранные ({len(selected)})", "s:bulk"),
+                        ("✖ Снять выбор", "s:clear"),
+                    ]
+                controls.append(("✓ Завершить выбор", "s:browse"))
+            elif rows:
+                controls.append(("☑ Массовое изменение", "s:selection"))
+            controls.append((add_label, add_action))
             if cat["module"] == "kosell_all":
                 controls.append(("🔁 Добавить продление", "kosell:new:extend"))
-            if not cat["module"]:
+            if not cat["module"] and total:
                 controls.append(("📋 Шаблоны лотов", "v6:templates"))
             if cat["module"] == "own_rent":
                 controls.append(("📅 Календарь аренды", "v6:calendar:7:0"))
+            if cat["module"] == "own_all":
+                controls.append(("🔁 Добавить продление", "own:new:own_extend"))
         elif cat["role"] == "scope":
             controls.append(("Весь магазин", "scope:global"))
         parent = (
@@ -219,15 +264,31 @@ class SellerUI:
             if cat["role"] == "scope"
             else "kosell:home"
             if cat["module"] == "kosell_all"
+            else "s:own-catalog"
+            if cat["module"] == "own_all"
+            else "x:home:" + cat["module"]
+            if cat["module"] in {"stars", "smm"}
             else "menu:plugins"
             if cat["module"]
             else "menu:home"
         )
         controls.append(("‹ Назад", parent))
         keyboard += buttons(controls).inline_keyboard
+        title = {"kosell_all": "🎮 Товары KOSell", "own_all": "🎮 Свои аренды и продления"}.get(
+            cat["module"], "📦 Мои товары"
+        )
         await message.answer(
-            f"{'🎮 Товары KOSell' if cat['module'] == 'kosell_all' else '📦 Каталог'} · найдено {count} · страница {cat['page'] + 1}\n"
-            f"Поиск: {cat['search'] or '—'} · выбранных: {len(selected)}",
+            title
+            + f"\n\nНайдено: {count} · страница {cat['page'] + 1}"
+            + (f"\n🔎 Поиск: {cat['search']}" if cat["search"] else "")
+            + (f"\n☑ Выбрано: {len(selected)}" if selecting else "")
+            + (
+                "\n\nДобавьте первый товар, чтобы настроить выдачу."
+                if not total
+                else "\n\nПо этим условиям ничего не найдено. Измените поиск или фильтр."
+                if not count
+                else ""
+            ),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
         )
 
@@ -385,6 +446,9 @@ class SellerUI:
             keys.append(("←", f"s:pool-target:{rid}:{page - 1}"))
         if len(rows) == 20:
             keys.append(("→", f"s:pool-target:{rid}:{page + 1}"))
+        if not rows:
+            keys.append(("➕ Добавить аренду", "own:new:own_rent"))
+        keys.append(("‹ К товару", "lot:" + row["item_id"]))
         await message.answer(
             "Выберите пул, для которого продаётся это продление.", reply_markup=buttons(keys)
         )
@@ -405,7 +469,27 @@ class SellerUI:
         if action == "inbox":
             await self.workspace(message, state, view=parts[2], page=int(parts[3]))
         elif action == "own-catalog":
-            await self.catalog(message, state, module="own_rent", role="lot", page=0)
+            await self.own_home(message)
+        elif action in {"selection", "browse"}:
+            await state.update_data(catalog_select=action == "selection", selected_lots=[])
+            await self.catalog(message, state)
+        elif action == "search-clear":
+            cat = (await state.get_data())["catalog"]
+            cat.update(search="", page=0)
+            await state.update_data(catalog=cat)
+            await self.catalog(message, state)
+        elif action == "filters":
+            await message.answer(
+                "🎯 Фильтры товаров\n\nВыберите состояние.",
+                reply_markup=buttons(
+                    [
+                        ("📦 Все товары", "s:filter:all"),
+                        ("⏸ Выдача на паузе", "s:filter:paused"),
+                        ("📦 Сняты ботом", "s:filter:hidden"),
+                        ("‹ К товарам", "s:page:0"),
+                    ]
+                ),
+            )
         elif action == "chat":
             await self.chat_card(message, state, int(parts[2]))
         elif action == "reply":
@@ -468,7 +552,7 @@ class SellerUI:
                 selected = list(dict.fromkeys([*selected, *context.get("catalog_page", [])]))
             if len(selected) > 200:
                 raise ValueError("Не более 200 лотов за одно изменение.")
-            await state.update_data(selected_lots=selected)
+            await state.update_data(selected_lots=selected, catalog_select=True)
             await self.catalog(message, state)
         elif action == "bulk":
             await message.answer(
@@ -527,23 +611,35 @@ class SellerUI:
                 keys = []
                 if account["order_id"]:
                     keys.append(("Открыть заказ", "order:" + account["order_id"]))
+                if account["state"] in {"free", "reset"}:
+                    keys.append(("🔑 Обновить доступ", "s:reset:" + str(account["id"])))
                 if account["state"] == "free":
-                    keys += [
-                        ("Заменить реквизиты", "s:reset:" + str(account["id"])),
-                        ("Остановить выдачу", "s:retire:" + str(account["id"])),
-                    ]
+                    keys.append(("⏸ Остановить выдачу", "s:retire:" + str(account["id"])))
                 await message.answer(
-                    f"Аккаунт #{account['id']} · {account['state']}\nАренда до {self.engine.expiry(account['expires_at'])}. "
+                    f"Аккаунт #{account['id']} · "
+                    + {
+                        "free": "свободен",
+                        "reserved": "выдаётся",
+                        "active": "в аренде",
+                        "reset": "ожидает смены доступа",
+                    }.get(account["state"], "в обработке")
+                    + f"\nАренда до {self.engine.expiry(account['expires_at'])}. "
                     "Реквизиты в карточке не показываются.",
-                    reply_markup=buttons(keys),
+                    reply_markup=buttons(
+                        keys
+                        + [
+                            (
+                                "‹ К пулу",
+                                f"s:pool:{self.db.one('SELECT rowid rid FROM bindings WHERE item_id=?', (account['item_id'],))['rid']}:0",
+                            )
+                        ]
+                    ),
                 )
         elif action == "retire":
             self.db.execute(
                 "UPDATE own_accounts SET state='reset' WHERE id=? AND state='free'", (int(parts[2]),)
             )
-            await message.answer(
-                "Свободный аккаунт выведен из выдачи до смены доступа и подтверждения готовности."
-            )
+            await self.navigate(message, "s:account:" + parts[2], state)
         elif action == "reset":
             await self.seller_prompt(
                 message,
@@ -563,7 +659,7 @@ class SellerUI:
                 expected=context.get("reset_snapshot"),
             )
             await state.clear()
-            await message.answer("Смена доступа подтверждена. Аккаунт доступен для следующей аренды.")
+            await self.navigate(message, "s:account:" + str(context["account_id"]), state)
         elif action == "pool-target":
             await self.pool_target(message, int(parts[2]), int(parts[3]))
         elif action == "link-pool":
@@ -766,6 +862,11 @@ class SellerUI:
                 raise ValueError("Неизвестное поле")
             self.db.audit("seller_setting_changed", key)
             await state.clear()
-            await message.answer("Сохранено.")
+            if key in {"s:loyalty", "s:bonus_instruction"}:
+                return await self.loyalty_menu(message)
+            if key == "s:margin":
+                return await self.lot(message, context["margin_item"])
+            if key == "s:quick":
+                return await self.navigate(message, "auto:replies", state)
         except (ValueError, KeyError, ArithmeticError):
             await message.answer("Проверьте формат и ограничения.")

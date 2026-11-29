@@ -122,6 +122,7 @@ class Updates:
                 if version_rank(tag) <= version_rank(__version__):
                     self.db.set("update_release", None)
                     self.db.set("update_check_error", None)
+                    self.db.set("update_check_success_at", now())
                     return None
                 ref = await client.get(f"/repos/{REPOSITORY}/git/ref/tags/{tag}")
                 ref.raise_for_status()
@@ -145,6 +146,7 @@ class Updates:
                 }
                 self.db.set("update_release", cached)
                 self.db.set("update_check_error", None)
+                self.db.set("update_check_success_at", now())
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
             self.db.set("update_check_error", "GitHub временно недоступен или ответ не распознан.")
             return self.available()
@@ -213,7 +215,12 @@ class Updates:
         history = self.db.get("update_history", [])
         self.db.set("update_history", [result, *history][:10])
         self.db.notify(
-            messages[result["status"]] + " Подробности — по кнопке ниже.",
+            messages[result["status"]]
+            + (
+                " Откройте главное меню, чтобы продолжить работу."
+                if result["status"] == "success"
+                else " Подробности — в статусе обновления."
+            ),
             "update-result:" + result["nonce"],
-            purpose="update",
+            purpose="update_result:" + result["status"],
         )

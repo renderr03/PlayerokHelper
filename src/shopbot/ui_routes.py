@@ -27,6 +27,8 @@ VIEWS = {
     "promotion",
     "alerts:home",
     "updates:home",
+    "updates:history",
+    "updates:tools",
     "uncertain:list",
     "expenses:list",
     "s:loyalty",
@@ -38,11 +40,12 @@ VIEWS = {
     "v6:external",
     "kosell:home",
     "kosell:lots",
+    "own:lots",
 }
 VIEW_PATTERN = re.compile(
-    r"(?:auto:event:[a-z_]+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
+    r"(?:auto:event:[a-z_]+|product:(?:delivery|promotion|details):\d+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
     r"s:(?:inbox:[a-z]+:\d+|chat:\d+|pool:\d+:\d+|account:\d+)|"
-    r"x:(?:home:(?:stars|smm)|provider:\d+|orders:(?:stars|smm):\d+|order:\d+|services:\d+:\d+)|"
+    r"x:(?:home:(?:stars|smm)|catalog:(?:stars|smm)|provider:\d+|orders:(?:stars|smm):\d+|order:\d+|services:\d+:\d+)|"
     r"v6:(?:templates:\d+|template:[a-f0-9]{12}|customers:\d+|customer:\d+|calendar:[17]:\d+|"
     r"stats:(?:1|7|30)|prices:\d+|price:\d+|rule:[a-f0-9]+))"
 )
@@ -63,10 +66,14 @@ def parent_route(route):
         return "auto:messages"
     if route in {"connect:home", "connect:status", "updates:home"}:
         return "menu:account"
+    if route in {"updates:history", "updates:tools"}:
+        return "updates:home"
     if route.startswith("connect:"):
         return "connect:home"
     if route in {"analytics:settings", "analytics:items"} or route.startswith("v6:stats:"):
         return "menu:analytics"
+    if route.startswith("v6:price:"):
+        return "product:details:" + route.rsplit(":", 1)[1]
     if route.startswith("lot:") or route.startswith(("v6:template", "v6:price")):
         return "bindings:all"
     if route.startswith("order:"):
@@ -83,8 +90,12 @@ def parent_route(route):
         return "s:own-catalog"
     if route in {"kosell:lots", "v6:wallet"}:
         return "kosell:home"
+    if route == "own:lots":
+        return "s:own-catalog"
     if route.startswith("x:home:") or route in {"kosell:home", "s:own-catalog", "s:loyalty"}:
         return "menu:plugins"
+    if route.startswith("x:catalog:"):
+        return "x:home:" + route.rsplit(":", 1)[1]
     if route.startswith("x:provider:"):
         return "menu:plugins"
     if route.startswith(("x:services:", "x:orders:", "x:order:")):
@@ -108,6 +119,8 @@ def form_origin(action, current="menu:home"):
     if action.startswith("text:"):
         return "auto:event:" + action.split(":", 1)[1]
     if action.startswith("lotedit:"):
+        if current.startswith("product:"):
+            return current
         return "lot:" + action.split(":", 2)[2]
     if action.startswith("stock:"):
         return "lot:" + action.split(":", 1)[1]
@@ -119,6 +132,8 @@ def form_origin(action, current="menu:home"):
         return "bindings:all" if action == "bind:new" else "x:home:" + action.rsplit(":", 1)[1]
     if action.startswith("kosell:new:"):
         return current if current in {"kosell:home", "kosell:lots"} else "kosell:home"
+    if action.startswith("own:new:"):
+        return current if current in {"s:own-catalog", "own:lots"} else "s:own-catalog"
     return view_route(current) or "menu:home"
 
 

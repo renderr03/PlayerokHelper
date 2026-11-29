@@ -239,6 +239,32 @@ class Playerok:
                 raise ServiceError("playerok_pagination_loop")
             seen.add(cursor)
 
+    async def own_items_page(self, cursor=None):
+        """Read one page for the UI without keeping a generator across updates."""
+        if not self.user_id:
+            await self.profile()
+        result = await self.graphql(
+            "items",
+            {
+                "filter": {"userId": self.user_id},
+                "showForbiddenImage": False,
+                "pagination": {"first": 24, "after": cursor},
+            },
+        )
+        page = result["items"]
+        rows = [
+            edge["node"]
+            for edge in page["edges"]
+            if (edge["node"].get("user") or {}).get("id") == self.user_id
+        ]
+        info = page["pageInfo"]
+        next_cursor = info.get("endCursor") if info["hasNextPage"] else None
+        if info["hasNextPage"] and (
+            not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor
+        ):
+            raise ServiceError("playerok_pagination_loop")
+        return rows, next_cursor
+
     async def own_items(self):
         await self.profile()
         async for rows in self.pages(

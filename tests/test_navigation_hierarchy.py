@@ -28,7 +28,7 @@ async def test_video_rules_back_and_cancel_return_to_autoreplies_not_connections
     await send(callback=footer(session.calls[-1])[0].callback_data)
     assert "Сообщения покупателям" in str(session.calls[-1].reply_markup)
     await send(callback=footer(session.calls[-1])[0].callback_data)
-    assert "Мои лоты" in str(session.calls[-1].reply_markup)
+    assert "Мои товары" in str(session.calls[-1].reply_markup)
     assert not footer(session.calls[-1])
     assert sum(isinstance(c, SendMessage) for c in session.calls) == 1
     assert not ui.db.get("rules")
@@ -110,7 +110,7 @@ async def test_footer_has_one_back_one_cancel_and_no_tool_hub_on_form(panel):
     assert len(result.reply_markup.inline_keyboard[-1]) == 2
     assert result.reply_markup.inline_keyboard[-1][0].style == "primary"
     await send(callback="ui:cancel")
-    assert "lotedit:hours:item1" in callbacks(session.calls[-1])
+    assert "product:delivery:1" in callbacks(session.calls[-1])
     await send(callback="menu:home")
     actions = callbacks(session.calls[-1])
     assert not {"v6:home", "setup:home", "connect:home", "s:loyalty", "updates:home"} & actions

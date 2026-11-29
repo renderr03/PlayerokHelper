@@ -148,7 +148,7 @@ class PanelNavigation(BaseMiddleware):
                         k: v
                         for k, v in d.items()
                         if not k.startswith("_nav_")
-                        and k not in {"reply_nonce", "reply_text", "shop_confirm", "external_confirm"}
+                        and k not in {"reply_nonce", "reply_text", "shop_confirm", "external_confirm", "bulk"}
                     }
 
                 if (old_state, clean(old_data)) != (new_state, clean(new_data)):

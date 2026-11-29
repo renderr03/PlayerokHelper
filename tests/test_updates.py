@@ -166,7 +166,7 @@ def test_result_notification_and_history_survive_restart(app, tmp_path):
     )
     Updates(db, tmp_path).consume_result()
     Updates(db, tmp_path).consume_result()
-    assert db.one("SELECT count(*) n FROM outbox WHERE purpose='update'")["n"] == 1
+    assert db.one("SELECT count(*) n FROM outbox WHERE purpose='update_result:rolled_back'")["n"] == 1
     assert len(db.get("update_history")) == 1
 
 

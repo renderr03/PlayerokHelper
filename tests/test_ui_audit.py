@@ -95,6 +95,8 @@ async def test_button_walk_configured_shop(panel, tmp_path):
         "connect:email",
         "connect:check:kosell",
         "updates:home",
+        "updates:history",
+        "updates:tools",
         "updates:check",
         "s:diagnostics",
         "s:update-status",
@@ -132,9 +134,16 @@ async def test_button_walk_configured_shop(panel, tmp_path):
         "s:cancel-bulk",
         "s:clear",
         "s:select-page",
+        "s:selection",
+        "s:browse",
+        "s:filters",
+        "s:search-clear",
+        "v6:lotsearch-clear",
     }
     prefixes = (
         "menu:",
+        "product:",
+        "own:",
         "auto:",
         "setup:",
         "plugin:",
@@ -225,6 +234,7 @@ async def test_button_walk_configured_shop(panel, tmp_path):
         assert_panel(result)
         if path:
             assert "Откройте действие заново" not in (getattr(result, "text", "") or ""), path
+            assert "Этот экран уже обновился" not in (getattr(result, "text", "") or ""), path
         for action in sorted({a for a in callbacks(result) if a} - seen):
             seen.add(action)
             if action in exact or action.startswith(prefixes):

@@ -21,13 +21,13 @@ async def test_catalog_reaches_beyond_40_and_searches_russian(panel):
     for i in range(205):
         binding(ui.db, module="stock", item_id=f"item{i:04}", title=f"Игра {i:04}")
     await send(callback="bindings:all")
-    assert "найдено 205" in session.calls[-1].text
+    assert "Найдено: 205" in session.calls[-1].text
     await send(callback="s:page:10")
     labels = [b.text for row in session.calls[-1].reply_markup.inline_keyboard for b in row]
     assert any("0204" in label for label in labels)
     await send(callback="s:search")
     await send("ИГРА 0204")
-    assert "найдено 1" in session.calls[-1].text
+    assert "Найдено: 1" in session.calls[-1].text
     assert "0204" in session.calls[-1].reply_markup.inline_keyboard[0][0].text
     await send(callback="analytics:items")
     assert any(

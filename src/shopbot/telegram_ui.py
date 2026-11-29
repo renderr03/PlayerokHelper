@@ -37,7 +37,7 @@ from .presentation import markup as card_markup
 from .presentation import price as card_price
 from .presentation import safe as safe_html
 from .rentals import Rentals
-from .seller_ui import MODE_NAMES, SellerUI
+from .seller_ui import SellerUI
 from .shop_ui import ShopForm, ShopUI
 from .ui_routes import parent_route, view_route
 from .ui_texts import issue_text, stage_label
@@ -362,43 +362,75 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             )
         await message.answer(
             result.text(self.engine.expiry),
-            reply_markup=keyboard([("‹ К лоту", "lot:" + item_id), ("🧙 Мастер", "setup:home")]),
+            reply_markup=keyboard([("‹ К лоту", "lot:" + item_id)]),
         )
 
-    async def updates_menu(self, message, state=None):
+    async def updates_menu(self, message, state=None, view="home"):
         self.db.set("update_offer", None)
         if state:
             await state.clear()
         release = self.updates.available()
+        if view == "history":
+            lines = ["🕘 История обновлений"]
+            lines += self.updates_history_lines()
+            return await message.answer(
+                "\n".join(lines)[:3900], reply_markup=keyboard([("‹ Назад", "updates:home")])
+            )
+        if view == "tools":
+            text = "🧰 Обслуживание обновлений\n\nСтатус установки, диагностика и уведомления."
+            rows = [
+                ("📋 Статус обновления", "s:update-status"),
+                ("🧰 Скачать диагностику", "s:diagnostics"),
+                (
+                    "🔔 Уведомления: " + ("вкл" if self.db.get("update_notifications", True) else "выкл"),
+                    "updates:toggle",
+                ),
+                ("‹ Назад", "updates:home"),
+            ]
+            markup = keyboard(rows)
+            if not self.updates.enabled():
+                text += "\n\nОбновление из Telegram не подключено. Порядок подключения — в инструкции."
+                markup.inline_keyboard.insert(
+                    0,
+                    [
+                        InlineKeyboardButton(
+                            text="📖 Инструкция",
+                            url="https://github.com/renderr03/PlayerokHelper/blob/main/docs/INSTALLATION.md",
+                        )
+                    ],
+                )
+            return await message.answer(text, reply_markup=markup)
         lines = [
             "⬆️ Обновления PlayerokHelper",
+            "",
             f"📦 Установлена версия {__version__}",
-            "🕒 Проверка версий — каждые 6 часов.",
-            "Последняя проверка: " + self.engine.expiry(self.db.get("update_check_at")),
+            "🕒 Автоматическая проверка — каждые 6 часов.",
+            "Последний запрос: " + self.engine.expiry(self.db.get("update_check_at")),
         ]
-        if self.db.get("update_check_error"):
-            lines.append(self.db.get("update_check_error"))
         rows = [("🔄 Проверить сейчас", "updates:check")]
+        if self.db.get("update_check_error"):
+            lines += ["", "⚠️ " + self.db.get("update_check_error")]
         if release:
-            lines += ["\n✨ Доступна " + release["tag"], "", release_summary(release["body"])]
+            lines += ["", "✨ Доступна " + release["tag"], "", release_summary(release["body"])]
             if self.updates.enabled() and not self.updates.busy():
                 rows.append(("⬆️ Обновить бота", "updates:offer"))
-        else:
-            lines.append(
-                "Новая версия пока не найдена. Нажмите «Проверить сейчас» для актуального результата."
-            )
-        if "b" in __version__:
-            lines.append(
-                "Это бета-сборка. Обновление кнопкой отключено; переход на стабильную версию выполняется вручную после её выпуска."
-            )
-        elif not self.updates.enabled():
-            lines.append(
-                "Обновление кнопкой требует однократной установки v0.3.0+ со службой systemd. "
-                "Для Docker и ручного запуска обновляйте установку обычным способом."
-            )
+        elif self.db.get("update_check_success_at") and not self.db.get("update_check_error"):
+            lines += ["", "✅ По последней проверке обновлений нет."]
         if self.updates.busy():
-            lines.append("Обновление уже поставлено в очередь или выполняется.")
-        history = self.db.get("update_history", [])[:3]
+            lines += ["", "⏳ Обновление выполняется. Результат придёт в уведомлении."]
+        rows += [
+            ("🕘 История обновлений", "updates:history"),
+            ("🧰 Обслуживание", "updates:tools"),
+            ("‹ Назад", "menu:account"),
+        ]
+        markup = keyboard(rows)
+        if release:
+            markup.inline_keyboard.insert(1, [InlineKeyboardButton(text="📖 Что нового", url=release["url"])])
+        await message.answer("\n".join(lines)[:3900], reply_markup=markup)
+
+    def updates_history_lines(self):
+        lines = []
+        history = self.db.get("update_history", [])[:10]
         if history:
             lines.append("\n🕘 Последние обновления")
         for item in history:
@@ -422,19 +454,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             }.get(item.get("reason"))
             if reason:
                 lines.append(reason)
-        rows += [
-            ("📋 Статус обновления", "s:update-status"),
-            ("🧰 Скачать диагностику", "s:diagnostics"),
-            (
-                "🔔 Уведомления: " + ("вкл" if self.db.get("update_notifications") else "выкл"),
-                "updates:toggle",
-            ),
-            ("‹ Назад", "menu:account"),
-        ]
-        markup = keyboard(rows)
-        if release:
-            markup.inline_keyboard.insert(1, [InlineKeyboardButton(text="📖 Что нового", url=release["url"])])
-        await message.answer("\n".join(lines)[:4000], reply_markup=markup)
+        return lines or ["\nИстория появится после первого обновления."]
 
     async def callback(self, query: CallbackQuery, state: FSMContext):
         await query.answer()
@@ -460,6 +480,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             await state.update_data(shop_confirm=None)
         if not data.startswith("x:confirm:"):
             await state.update_data(external_confirm=None)
+        if not data.startswith("s:apply:"):
+            await state.update_data(bulk=None)
         if data == "ui:cancel":
             return await self.cancel(message, state)
         if data == "ui:back":
@@ -508,12 +530,14 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 return
             if data == "updates:home":
                 return await self.updates_menu(message, state)
+            if data in {"updates:history", "updates:tools"}:
+                return await self.updates_menu(message, state, data.split(":")[1])
             if data == "updates:check":
                 await self.updates.check(force=True)
                 return await self.updates_menu(message, state)
             if data == "updates:toggle":
                 self.db.set("update_notifications", not self.db.get("update_notifications"))
-                return await self.updates_menu(message, state)
+                return await self.updates_menu(message, state, "tools")
             if data == "updates:offer":
                 offer = self.updates.offer()
                 return await message.answer(
@@ -598,6 +622,22 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 return await self.kosell_menu(message)
             if data == "kosell:lots":
                 return await self.bindings_menu(message, "kosell_all", state)
+            if data == "own:lots":
+                return await self.bindings_menu(message, "own_all", state)
+            if data.startswith("own:new:"):
+                mode = data.rsplit(":", 1)[1]
+                if mode not in {"own_rent", "own_extend"}:
+                    raise ValueError("Неизвестный тип аренды")
+                if mode == "own_extend" and not self.db.one(
+                    "SELECT item_id FROM bindings WHERE fulfillment='own_rent' LIMIT 1"
+                ):
+                    return await message.answer(
+                        "🎮 Сначала добавьте аренду\n\nПродление относится к уже созданному пулу аккаунтов.",
+                        reply_markup=keyboard(
+                            [("➕ Добавить аренду", "own:new:own_rent"), ("‹ Назад", "s:own-catalog")]
+                        ),
+                    )
+                return await self.bind_start(message, state, mode=mode)
             if data.startswith("kosell:new:"):
                 mode = data.rsplit(":", 1)[1]
                 if mode not in {"kosell", "extend"}:
@@ -694,6 +734,12 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 return await self.bind_start(message, state)
             if data.startswith("lot:"):
                 return await self.lot(message, data[4:])
+            if data.startswith("product:"):
+                _, section, rid = data.split(":")
+                row = self.db.one("SELECT item_id FROM bindings WHERE rowid=?", (int(rid),))
+                if not row:
+                    return await message.answer("📦 Товар больше не доступен. Откройте каталог.")
+                return await self.lot(message, row["item_id"], section)
             if data.startswith("lotflag:"):
                 _, field, item_id = data.split(":", 2)
                 if field not in {"paused", "auto_restore", "auto_bump"}:
@@ -1019,8 +1065,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
 
     async def auto_menu(self, message, state):
         scope = (await state.get_data()).get("scope")
+        scoped = self.db.one("SELECT title FROM bindings WHERE item_id=?", (scope,)) if scope else None
         await message.answer(
-            "⭐ Автонастройки\n\nВыберите раздел настроек.\n🎯 Область: " + (scope or "весь магазин"),
+            "⭐ Автонастройки\n\nВыберите раздел настроек.\n🎯 Область: "
+            + (scoped["title"] if scoped else "весь магазин"),
             reply_markup=keyboard(
                 [
                     ("💬 Сообщения покупателям", "auto:messages"),
@@ -1114,7 +1162,9 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
     async def bindings_menu(self, message, module=None, state=None):
         if state:
             await state.update_data(
-                catalog={"module": module or "", "status": "all", "search": "", "page": 0, "role": "lot"}
+                catalog={"module": module or "", "status": "all", "search": "", "page": 0, "role": "lot"},
+                catalog_select=False,
+                selected_lots=[],
             )
         return await self.catalog(message, state)
 
@@ -1151,66 +1201,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             ),
         )
 
-    async def lot(self, message, item_id):
-        b = self.db.one("SELECT * FROM bindings WHERE item_id=?", (item_id,))
-        if not b:
-            return
-        if b["fulfillment"] in {"stars", "smm"}:
-            return await self.external_lot(message, item_id)
-        count = self.db.one("SELECT count(*) n FROM stock WHERE item_id=? AND state='free'", (item_id,))["n"]
-        rid = self.db.one("SELECT rowid rid FROM bindings WHERE item_id=?", (item_id,))["rid"]
-        rows = [
-            ("💰 Порог маржи", f"s:margin:{rid}"),
-            ("👁 Предпросмотр выдачи", f"preview:lot:{item_id}"),
-            ("📋 Сохранить шаблон", f"v6:tplsave:{rid}"),
-            ("💰 Рассчитать цену", f"v6:price:{rid}"),
-            ("▶ Снять ручную паузу" if b["paused"] else "⏸ Ручная пауза", f"lotflag:paused:{item_id}"),
-            (
-                "🔄 Автовыставление: " + ("🟢 вкл" if b["auto_restore"] else "⚪ выкл"),
-                f"lotflag:auto_restore:{item_id}",
-            ),
-            (
-                "🚀 Автоподнятие: " + ("🟢 вкл" if b["auto_bump"] else "⚪ выкл"),
-                f"lotflag:auto_bump:{item_id}",
-            ),
-        ]
-        for field, label in [
-            ("max_cost", "Лимит закупки"),
-            ("hours", "Длительность"),
-            ("instruction", "Инструкция"),
-            ("bump_interval", "Интервал поднятия"),
-        ]:
-            if field == "max_cost" and b["fulfillment"]:
-                continue
-            rows.append(("✏ " + label, f"lotedit:{field}:{item_id}"))
-        if b["fulfillment"] == "own_rent":
-            count = self.db.one(
-                "SELECT count(*) n FROM own_accounts WHERE item_id=? AND state='free'", (item_id,)
-            )["n"]
-            rows.append(("🎮 Аккаунты пула", f"s:pool:{rid}:0"))
-        elif b["fulfillment"] == "own_extend":
-            rows.append(("🔗 Пул для продления", f"s:pool-target:{rid}:0"))
-        elif b["module"] == "stock":
-            rows.append(("📥 Загрузить склад", "stock:" + item_id))
-        parent = "kosell:lots" if b["module"] in {"kosell", "extend"} else "bindings:all"
-        rows += [("Настройки сообщений этого лота", "scope:" + item_id), ("‹ Назад", parent)]
-        await message.answer(
-            f"{b['title']}\nID: {item_id}\nМодуль: {MODE_NAMES.get(b['fulfillment'] or b['module'], b['module'])}\n"
-            + (
-                f"Игра KOSell: {b['product_id']}\nЛимит закупки: {money(b['max_cost'])}\n"
-                if b["module"] in {"kosell", "extend"}
-                else ""
-            )
-            + f"Часов: {b['hours']}\nСвободных позиций: {count}\n"
-            f"Продажа: {issue_text(b['hide_reason']) if b['hide_reason'] else 'без ограничений бота'}\n"
-            + (
-                "Ожидаемая маржа: "
-                + money(self.db.get("margin:" + item_id, {}).get("margin"))
-                + " (без расходов на продвижение).\nПроверено: "
-                + self.engine.expiry(self.db.get("margin:" + item_id, {}).get("at"))
-            ),
-            reply_markup=keyboard(rows),
-        )
+    async def lot(self, message, item_id, section=None):
+        from .product_ui import product_card
+
+        return await product_card(self, message, item_id, section)
 
     async def bind_start(self, message, state, *, mode=None):
         await state.clear()
@@ -1305,9 +1299,21 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                     ),
                 )
                 await state.clear()
+                if b.get("fulfillment") == "own_extend":
+                    rid = self.db.one("SELECT rowid rid FROM bindings WHERE item_id=?", (b["item_id"],))[
+                        "rid"
+                    ]
+                    return await self.pool_target(message, rid, 0)
                 return await self.lot(message, b["item_id"])
             await state.update_data(step=next_step, binding=b)
-            if step == 0 and data.get("binding_mode") in {"stars", "smm", "kosell", "extend"}:
+            if step == 0 and data.get("binding_mode") in {
+                "stars",
+                "smm",
+                "kosell",
+                "extend",
+                "own_rent",
+                "own_extend",
+            }:
                 return await self.binding_input(
                     message.model_copy(update={"text": data["binding_mode"]}).as_(self.bot), state
                 )
@@ -1571,7 +1577,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                     )
                     for r in rows
                 ]
-                + ([("← Назад", f"{prefix}{page - 1}")] if page else [])
+                + ([("← Предыдущая", f"{prefix}{page - 1}")] if page else [])
                 + ([("Далее →", f"{prefix}{page + 1}")] if (page + 1) * 10 < count else [])
                 + [("‹ Назад", "menu:profile")]
             ),
@@ -1782,11 +1788,41 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                             ],
                         )
                 if purpose == "update":
-                    markup = keyboard([("⬆️ Обновить бота", "updates:home")])
                     release = self.updates.available()
+                    markup = keyboard(
+                        [
+                            (
+                                "⬆️ Обновить бота"
+                                if release and self.updates.enabled() and not self.updates.busy()
+                                else "📋 Версия и обновления",
+                                "updates:home",
+                            ),
+                            ("🏠 Главное меню", "menu:home"),
+                        ]
+                    )
                     if release:
                         markup.inline_keyboard.append(
                             [InlineKeyboardButton(text="📖 Что нового", url=release["url"])]
+                        )
+                elif purpose.startswith("update_result:"):
+                    markup = keyboard([("🏠 Главное меню", "menu:home")])
+                    if purpose == "update_result:success":
+                        markup.inline_keyboard.append(
+                            [
+                                InlineKeyboardButton(
+                                    text="📖 Что нового",
+                                    url=f"https://github.com/renderr03/PlayerokHelper/releases/tag/v{__version__}",
+                                )
+                            ]
+                        )
+                    else:
+                        markup.inline_keyboard.insert(
+                            0,
+                            [
+                                InlineKeyboardButton(
+                                    text="📋 Статус обновления", callback_data="s:update-status"
+                                )
+                            ],
                         )
                 result = await self.bot.send_message(int(target), text[:4000], reply_markup=markup)
             return str(result.message_id)

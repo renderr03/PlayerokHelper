@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 
@@ -90,6 +91,8 @@ class ExternalUI:
         ]
         if provider["preset"] != "split":
             keys.append(("Каталог услуг", f"x:services:{pid}:0"))
+        else:
+            keys = [k for k in keys if k[1] != f"x:flag:{pid}:auto_refund"]
         mode = "stars" if provider["preset"] == "split" else "smm"
         keys.append(("‹ Назад", "x:home:" + mode))
         rates = ", ".join(
@@ -111,63 +114,17 @@ class ExternalUI:
             + self.engine.expiry(provider["checked_at"])
             + "\nКурс учёта: "
             + (rates or "не задан")
-            + "\n\n↩️ Автовозврат SMM — после отмены без выполнения и затрат. Частично выполненные заказы остаются в отдельном разделе."
+            + (
+                "\n\n⭐ Получатель — username Telegram. Доставка Stars подтверждается поставщиком."
+                if provider["preset"] == "split"
+                else "\n\n↩️ Автовозврат SMM — после отмены без выполнения и затрат. Частично выполненные заказы остаются в отдельном разделе."
+            )
             + ("\n\n" + notice if notice else ""),
             reply_markup=buttons(keys),
         )
 
     async def external_lot(self, message, item_id):
-        binding = self.engine.external.binding(item_id)
-        provider = self.engine.external.provider(binding["provider_id"])
-        rid = self.db.one("SELECT rowid rid FROM bindings WHERE item_id=?", (item_id,))["rid"]
-        keys = [
-            (
-                "▶️ Включить выдачу" if binding["paused"] else "⏸ Приостановить выдачу",
-                "lotflag:paused:" + item_id,
-            ),
-            (
-                "📦 Автоснятие: " + ("🟢 вкл" if auto_hide_external(self.db, item_id) else "⚪ выкл"),
-                f"x:visibility:{rid}",
-            ),
-            ("👁 Предпросмотр выдачи", "preview:lot:" + item_id),
-        ]
-        for field, label in [
-            ("quantity", "Количество"),
-            ("max_native", "Лимит в валюте поставщика"),
-            ("max_cost", "Лимит в рублях"),
-            ("instruction", "Инструкция"),
-        ]:
-            keys.append((label, f"x:lotedit:{rid}:{field}"))
-        if binding["fulfillment"] == "smm":
-            keys += [
-                ("Разрешённые сайты", f"x:lotedit:{rid}:domains"),
-                ("ID услуги", f"x:lotedit:{rid}:service_id"),
-            ]
-        keys += [
-            ("Подключение", f"x:provider:{provider['id']}"),
-            ("Тексты этого лота", "scope:" + item_id),
-            ("‹ Лоты", "x:catalog:" + binding["fulfillment"]),
-        ]
-        await message.answer(
-            f"{binding['title']}\nID: {item_id}\nПоставщик: {provider['title']}\n"
-            f"Количество: {binding['quantity']}\nУслуга: {binding['service_id'] or 'Stars'}\n"
-            f"Лимит: {binding['max_native']} {binding['currency']} / {money(binding['max_cost'])}\n"
-            f"Сайты: {', '.join(binding['domains']) or 'username Telegram'}\n"
-            f"Автовыдача: {'выключена' if binding['paused'] else 'включена'}\n"
-            f"Статус выдачи: {issue_text(binding['hide_reason']) if binding['hide_reason'] else 'настройки доступны'}\n\n"
-            + (
-                "📦 Бот управляет продажей по доступности поставщика."
-                if auto_hide_external(self.db, item_id)
-                else "🌐 Продажей управляете вы в Playerok. Пауза выдачи и сбой поставщика не снимают этот лот с продажи. Глобальная пауза магазина действует отдельно."
-            )
-            + (
-                "\nРанее бот отправлял снятие лота. Откройте его в Playerok и включите продажу, когда будете готовы."
-                if (binding["hidden_by_bot"] or self.db.get("visibility_intent:" + item_id) == "hide")
-                and not auto_hide_external(self.db, item_id)
-                else ""
-            ),
-            reply_markup=self.external_lot_keys(keys, item_id),
-        )
+        return await self.lot(message, item_id)
 
     def external_lot_keys(self, keys, item_id):
         from aiogram.types import InlineKeyboardButton
@@ -261,9 +218,19 @@ class ExternalUI:
             keys.append(("Сверить затраты и закрыть", f"x:settle:{rid}"))
         provider = self.engine.external.provider(row["provider_id"])
         if provider["preset"] != "split" and row["remote_id"]:
-            if row["state"] == "processing":
+            snapshot = json.loads(self.db.decrypt(row["snapshot"]))
+            service = next(
+                (
+                    s
+                    for s in self.db.get("provider_catalog:" + str(provider["id"]), [])
+                    if s["id"] == snapshot["service_id"]
+                ),
+                {},
+            )
+            current = provider["revision"] == row["revision"] == provider["checked_revision"]
+            if current and service.get("cancel") and row["state"] == "processing":
                 keys.append(("Запросить отмену у поставщика", f"x:action:{rid}:cancel"))
-            if row["state"] == "completed":
+            if current and service.get("refill") and row["state"] == "completed":
                 keys.append(("Запросить восстановление", f"x:action:{rid}:refill"))
         keys += [
             ("Карточка Playerok", "order:" + row["order_id"]),
