@@ -74,11 +74,10 @@ async def test_button_catalog_completes_kosell_binding_without_ids(panel):
     await send(callback="v6:pickgame:0")
     assert "v6:hours:1" in callbacks(session.calls[-1])
     await send(callback="v6:hours:1")
-    await send("20")
     await send("-")
     row = ui.db.one("SELECT * FROM bindings")
     assert row["item_id"] == ITEM and row["product_id"] == 7 and row["title"] == "FC 27"
-    assert row["max_cost"] == 2000
+    assert ui.db.get("auto_cost:" + ITEM)
     assert not market.transitions and not ui.engine.kosell.rents
 
 

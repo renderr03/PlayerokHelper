@@ -20,6 +20,8 @@ class Listings:
         self.lock = asyncio.Lock()
 
     async def availability(self, binding, products, balance, quotes=None):
+        if binding["module"] in {"kosell", "extend"}:
+            binding = await self.engine.purchase_binding(binding)
         if self.db.get("paused") or binding["paused"]:
             return "manual_pause"
         if binding.get("fulfillment") in EXTERNAL_MODES:

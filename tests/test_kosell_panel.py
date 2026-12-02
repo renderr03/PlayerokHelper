@@ -76,10 +76,11 @@ async def test_kosell_add_product_uses_selected_type_and_cleans_input(panel, mod
     assert (await send.fsm.get_data())["binding"]["module"] == mode
     await send(callback="v6:pickgame:0")
     await send(callback="v6:hours:24")
-    inputs = [await send("50"), await send("Инструкция аренды")]
+    inputs = [await send("Инструкция аренды")]
     row = ui.db.one("SELECT * FROM bindings WHERE item_id=?", (ITEM,))
     assert row["module"] == mode and row["product_id"] == 7
-    assert row["hours"] == 24 and row["max_cost"] == 5000
+    assert row["hours"] == 24 and ui.db.get("auto_cost:" + ITEM)
+    assert row["instruction"] == "Инструкция аренды"
     assert row["title"] == "Игра для аренды" and row["instruction"] == "Инструкция аренды"
     deleted = {c.message_id for c in session.calls if isinstance(c, DeleteMessage)}
     assert {m.message_id for m in inputs} <= deleted

@@ -262,7 +262,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         if not count:
             lines += [
                 "",
-                "Выберите свой лот, товар поставщика, срок аренды и лимит закупки. После сохранения бот начнёт обрабатывать новые оплаченные заказы этого лота.",
+                "Выберите свой лот, товар поставщика и срок аренды. После сохранения бот начнёт обрабатывать новые оплаченные заказы этого лота.",
             ]
         if self.db.get("visibility_test_pending"):
             lines += [
@@ -750,12 +750,13 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 return await self.lot(message, item_id)
             if data.startswith("lotedit:"):
                 _, field, item_id = data.split(":", 2)
+                if field == "max_cost":
+                    return await self.lot(message, item_id, "delivery")
                 if field not in {"max_cost", "hours", "instruction", "bump_interval"}:
                     return
                 await state.set_state(Form.value)
                 await state.update_data(edit="lot", field=field, item_id=item_id)
                 names = {
-                    "max_cost": "Лимит закупки, руб.",
                     "hours": "Длительность, часов",
                     "instruction": "Инструкция покупателю (до 1000 символов)",
                     "bump_interval": "Интервал поднятия, минут (минимум 5)",
@@ -1301,7 +1302,9 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                     next_step = 6
                     prompt = "Инструкция покупателю (до 1000 символов), либо - без инструкции."
                 else:
-                    prompt = "Максимальная стоимость закупки, руб. Для своего склада: 0."
+                    b["max_cost"] = 1
+                    next_step = 6
+                    prompt = "Инструкция покупателю (до 1000 символов), либо - без инструкции."
             elif step == 5:
                 b["max_cost"] = rub(text.replace(",", "."))
                 if b["max_cost"] < 0 or (b["module"] != "stock" and b["max_cost"] == 0):
@@ -1328,6 +1331,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                         )
                     ),
                 )
+                self.db.set("auto_cost:" + b["item_id"], True)
                 await state.clear()
                 if b.get("fulfillment") == "own_extend":
                     rid = self.db.one("SELECT rowid rid FROM bindings WHERE item_id=?", (b["item_id"],))[

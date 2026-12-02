@@ -70,7 +70,7 @@ async def test_preview_is_read_only_for_all_modules(app, monkeypatch, module):
     [
         ("paused", "пауза"),
         ("empty", "свободных аккаунтов"),
-        ("price", "выше лимита"),
+        ("price", "выше суммы"),
         ("balance", "Недостаточно средств"),
         ("duration", "вне диапазона"),
         ("owner", "не принадлежит"),

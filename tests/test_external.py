@@ -455,8 +455,6 @@ async def test_telegram_stars_connects_automatically_and_saved_lot_is_ready(pane
     await send(callback=f"x:choose:{pid}")
     await send("100")
     await send(callback="x:method:balance")
-    await send("2")
-    await send("500")
     await send("Инструкция")
     callback = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
     await send(callback=callback)
@@ -524,7 +522,7 @@ async def test_smm_ui_wizard_and_manual_settlement_require_confirmation(panel):
         await send(value)
     await send(callback=f"x:choose:{pid}")
     await send(callback=f"x:service:{pid}:77")
-    for value in ("500", "2", "100", "t.me", "-"):
+    for value in ("500", "t.me", "-"):
         await send(value)
     callback = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
     await send(callback=callback)

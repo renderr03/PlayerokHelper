@@ -167,6 +167,8 @@ def app(tmp_path):
     db.set("admins", [])
     db.set("cutoff", now() - 60)
     db.set("live_enabled", True)
+    # Explicit manual-ceiling compatibility regressions; auto caps are tested separately.
+    db.set("automatic_purchase_limits", False)
     market, kosell = FakeMarket(), FakeKOSell()
     engine = Engine(db, market, kosell)
     yield engine, db, market, kosell

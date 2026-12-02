@@ -25,7 +25,7 @@ def issue_text(code):
     """Only known categories reach the UI; provider text may contain secrets."""
     code = str(code or "")
     messages = {
-        "manual_pause": "Обработка остановлена. Откройте настройки выдачи и лимиты товара.",
+        "manual_pause": "Обработка остановлена. Откройте настройки товара.",
         "external_provider_not_ready": "Нет связи с поставщиком. Подключение восстановится автоматически после успешного запроса.",
         "external_provider_invalid_response": "Поставщик вернул неполные данные. Обновите баланс и каталог в его карточке.",
         "provider_insufficient_balance": "На балансе поставщика недостаточно средств для этого пакета. Пополните баланс или уменьшите количество.",
@@ -53,11 +53,12 @@ def issue_text(code):
         "no_accounts": "У поставщика закончились свободные аккаунты. Бот отслеживает пополнение.",
         "invalid_duration": "Укажите срок аренды в пределах выбранной услуги.",
         "invalid_rental_duration": "Укажите срок аренды в пределах выбранной услуги.",
-        "purchase_limit_exceeded": "Цена закупки выше лимита лота. Измените лимит или дождитесь снижения цены.",
-        "provider_purchase_limit_exceeded": "Цена закупки выше лимита лота. Измените лимит или дождитесь снижения цены.",
-        "cost_limit_not_configured": "Укажите лимит закупки в карточке лота.",
-        "configure_product_and_cost_limit": "Выберите игру и укажите лимит закупки в карточке лота.",
-        "provider_cost_limit_required": "Укажите лимиты закупки в валюте поставщика и в рублях.",
+        "purchase_limit_exceeded": "Стоимость у поставщика выше суммы этой продажи. Откройте заказ и цену услуги.",
+        "provider_purchase_limit_exceeded": "Стоимость у поставщика выше суммы этой продажи. Откройте заказ и цену услуги.",
+        "cost_limit_not_configured": "Не удалось получить цену товара. Обновите товар в Playerok.",
+        "purchase_price_unavailable": "Не удалось получить сумму продажи. Откройте заказ в Playerok.",
+        "configure_product_and_cost_limit": "Выберите игру поставщика в настройках товара.",
+        "provider_cost_limit_required": "Не удалось получить стоимость услуги. Обновите подключение поставщика.",
         "provider_exchange_rate_required": "Добавьте актуальный курс валюты в настройках поставщика.",
         "provider_check_failed": "Поставщик сейчас недоступен. Обновите баланс и каталог в его карточке позже.",
         "provider_check_cooldown": "Следующее подключение доступно через минуту.",
@@ -74,7 +75,7 @@ def issue_text(code):
     if "network" in code or "timeout" in code or "http_5" in code:
         return "Сервис временно недоступен. Попробуйте позже."
     if "balance" in code:
-        return "Откройте баланс поставщика и лимиты закупки в настройках лота."
+        return "Пополните баланс поставщика в его кабинете."
     if "visibility" in code:
         return "Не удалось изменить продажу лота. Откройте его на Playerok; остальные лоты работают отдельно."
     if not code:

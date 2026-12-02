@@ -1,7 +1,6 @@
 """Compact product cards; existing transaction handlers remain authoritative."""
 
 from .listing_policy import auto_hide_external
-from .models import money
 from .navigation import context
 from .seller_ui import MODE_NAMES
 from .ui_texts import issue_text
@@ -92,14 +91,11 @@ async def product_card(ui, message, item_id, section=None):
         if external:
             lines += [
                 f"📦 В одной покупке: {binding['quantity']}",
-                f"💰 Лимит: {binding['max_native']} {binding['currency']} / {money(row['max_cost'])}",
             ]
             keys = [
                 (label, f"x:lotedit:{rid}:{field}")
                 for field, label in [
                     ("quantity", "📦 Количество"),
-                    ("max_native", "💰 Лимит в валюте"),
-                    ("max_cost", "💰 Лимит в рублях"),
                     ("instruction", "📝 Инструкция"),
                 ]
             ]
@@ -108,9 +104,7 @@ async def product_card(ui, message, item_id, section=None):
             if mode in {"kosell", "extend"}:
                 lines += [
                     f"🎮 Игра KOSell: {row['product_id']}",
-                    f"💰 Лимит закупки: {money(row['max_cost'])}",
                 ]
-                keys.append(("💰 Лимит закупки", "lotedit:max_cost:" + item_id))
             if mode != "stock":
                 lines.append(f"🕒 Срок: {row['hours']} ч.")
                 keys.append(("🕒 Изменить срок", "lotedit:hours:" + item_id))

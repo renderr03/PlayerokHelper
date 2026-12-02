@@ -69,7 +69,7 @@ class ExternalUI:
         ]
         await message.answer(
             ("Telegram Stars" if mode == "stars" else "SMM-услуги")
-            + "\n\n✨ Автовыдача после оплаты на Playerok.\n👤 Покупатель указывает получателя.\n💰 Закупки выполняются в пределах ваших лимитов.",
+            + "\n\n✨ Автовыдача после оплаты на Playerok.\n👤 Покупатель указывает получателя.\n",
             reply_markup=buttons(keys),
         )
 
@@ -381,10 +381,18 @@ class ExternalUI:
             wizard = context.get("external_wizard") or {}
             if wizard.get("mode") != "stars" or parts[2] not in {"balance", "usdt_balance"}:
                 raise ValueError("Начните привязку заново")
-            wizard.update(payment_method=parts[2], currency="TON" if parts[2] == "balance" else "USD")
+            wizard.update(
+                payment_method=parts[2],
+                currency="TON" if parts[2] == "balance" else "USD",
+                max_cost=1,
+                max_native="1",
+            )
             await state.update_data(external_wizard=wizard)
             await self.external_prompt(
-                message, state, "new_native", "Предельная стоимость закупки в " + wizard["currency"] + "."
+                message,
+                state,
+                "new_instruction",
+                "Инструкция покупателю до 1000 символов; '-' — без инструкции.",
             )
         elif action == "save":
             context = await state.get_data()
@@ -423,10 +431,10 @@ class ExternalUI:
             if not row:
                 raise ValueError("Лот не найден")
             field = parts[3]
+            if field in {"max_cost", "max_native"}:
+                return await self.external_lot(message, row["item_id"])
             prompts = {
                 "quantity": "Количество в одном заказе.",
-                "max_native": "Лимит закупки в валюте поставщика.",
-                "max_cost": "Лимит закупки, руб.",
                 "instruction": "Инструкция до 1000 символов; '-' — убрать.",
                 "domains": "Разрешённые домены через запятую, без https:// и путей.",
                 "service_id": "ID услуги Default из проверенного каталога.",
@@ -683,26 +691,13 @@ class ExternalUI:
                 balances = self.db.get("provider_balance:" + str(wizard["provider_id"]), {})
                 if len(balances) != 1:
                     raise ValueError("Сначала проверьте баланс поставщика")
-                wizard["currency"] = next(iter(balances))
+                wizard.update(currency=next(iter(balances)), max_native="1", max_cost=1)
                 await state.update_data(external_wizard=wizard)
                 return await self.external_prompt(
-                    message, state, "new_native", "Предел закупки в " + wizard["currency"] + "."
+                    message, state, "new_domains", "Разрешённые домены через запятую: например t.me, vk.com."
                 )
-            if key == "new_native":
-                wizard["max_native"] = str(amount(text.replace(",", ".")))
-                if amount(wizard["max_native"]) <= 0:
-                    raise ValueError("Нужен положительный лимит")
-                await state.update_data(external_wizard=wizard)
-                return await self.external_prompt(
-                    message,
-                    state,
-                    "new_rub",
-                    "Предельная стоимость закупки в рублях для контроля по заданному курсу.",
-                )
-            if key == "new_rub":
-                wizard["max_cost"] = rub(text.replace(",", "."))
-                if not 0 < wizard["max_cost"] <= 10**11:
-                    raise ValueError("Нужен положительный лимит")
+            if key in {"new_native", "new_rub"}:
+                wizard.update(max_native="1", max_cost=1)
                 await state.update_data(external_wizard=wizard)
                 return await self.external_prompt(
                     message,
@@ -726,9 +721,7 @@ class ExternalUI:
                 await state.set_state(None)
                 await state.update_data(external_wizard=wizard)
                 return await message.answer(
-                    f"{wizard['title']}\nЛот: {wizard['item_id']}\nКоличество: {wizard['quantity']}\n"
-                    f"Лимиты: {wizard['max_native']} {wizard['currency']} / {money(wizard['max_cost'])}\n"
-                    "После сохранения включите выдачу в карточке лота.",
+                    f"{wizard['title']}\nЛот: {wizard['item_id']}\nКоличество: {wizard['quantity']}\n",
                     reply_markup=buttons(
                         [("Сохранить лот", "x:save:" + wizard["token"]), ("Отменить", "ui:cancel")]
                     ),

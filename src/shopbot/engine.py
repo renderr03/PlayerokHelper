@@ -13,6 +13,9 @@ from .external import MODES, External
 from .loyalty import Loyalty
 from .models import Deal, ServiceError, money, now, rub, timestamp
 from .order_binding import resolve as resolve_binding
+from .purchase_limits import apply as apply_purchase_limits
+from .purchase_limits import automatic as automatic_limits
+from .purchase_limits import budget as purchase_budget
 from .rentals import Rentals
 from .ui_texts import issue_text
 from .wallets import affordable, charge, number, rate, wallet
@@ -51,6 +54,17 @@ class Engine:
     def refresh_delivery_hold(self, item_id):
         if self.db.get("delivery_hold:" + item_id) != "limits":
             return
+        if automatic_limits(self.db, item_id):
+            for row in self.db.all("SELECT stage,cost,price FROM orders WHERE item_id=?", (item_id,)):
+                if (
+                    row["stage"] == "review"
+                    or row["cost"] is not None
+                    and row["cost"] > purchase_budget(self.db, row["price"])
+                ):
+                    return
+            self.db.execute("UPDATE bindings SET paused=0 WHERE item_id=?", (item_id,))
+            self.db.set("delivery_hold:" + item_id, None)
+            return
         binding = self.db.one("SELECT max_cost FROM bindings WHERE item_id=?", (item_id,))
         for row in self.db.all(
             "SELECT p.native_amount,p.currency,e.max_native,e.currency expected_currency FROM provider_orders p "
@@ -74,6 +88,21 @@ class Engine:
 
     async def fetch_deal(self, order_id):
         return await resolve_binding(self, await self.market.deal(order_id))
+
+    async def purchase_binding(self, binding, price=None):
+        if not automatic_limits(self.db, binding["item_id"]):
+            return binding
+        if price is None:
+            price = binding.get("_auto_revenue")
+        if price is None:
+            item = await self.market.item(binding["item_id"])
+            if not item or (item.get("user") or {}).get("id") != self.market.user_id:
+                raise ServiceError("purchase_price_unavailable")
+            try:
+                price = rub(item.get("rawPrice", item.get("price")))
+            except (ValueError, TypeError, ArithmeticError):
+                raise ServiceError("purchase_price_unavailable") from None
+        return apply_purchase_limits(self.db, binding, price)
 
     def update(self, order_id: str, **fields):
         allowed = {
@@ -335,6 +364,8 @@ class Engine:
                 if not binding:
                     self.fail(order_id, "binding_missing")
                     return
+                if row["module"] in {"kosell", "extend"}:
+                    binding = await self.purchase_binding(binding, min(row["price"], fresh.price))
                 if binding["paused"] and row["stage"] == "new":
                     self.fail(order_id, "listing_paused")
                     return
@@ -433,6 +464,9 @@ class Engine:
         Alerts(self).stock(row["item_id"])
 
     async def prepare_rent(self, row, binding):
+        binding = await self.purchase_binding(
+            binding, min(row["price"], binding.get("_auto_revenue", row["price"]))
+        )
         if not binding["product_id"] or binding["max_cost"] <= 0:
             raise ServiceError("configure_product_and_cost_limit")
         products = {p["id"]: p for p in await self.kosell.products()}
@@ -448,6 +482,8 @@ class Engine:
         currency = wallet(self.db)
         if not affordable(balance, quote, currency):
             raise ServiceError("insufficient_" + currency.lower() + "_balance")
+        binding = await self.purchase_binding(binding, binding.get("_auto_revenue", row["price"]))
+        self.check_cost(cost, binding)
         request = {
             "body": {
                 "product_id": binding["product_id"],
@@ -456,6 +492,7 @@ class Engine:
                 "verify_before_issue": True,
             },
             "quoted_cost": cost,
+            "max_cost": binding["max_cost"],
             "rub_rate": str(rate(quote)) if currency == "USD" else None,
         }
         self.update(
@@ -507,7 +544,10 @@ class Engine:
             )
             self.db.set("delivery_required:" + row["id"], bool(result.get("delivery")))
         binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (row["item_id"],))
-        if binding and cost is not None and cost > binding["max_cost"]:
+        cap = request.get("max_cost")
+        if cap is None and binding:
+            cap = (await self.purchase_binding(binding, row["price"]))["max_cost"]
+        if binding and cost is not None and cost > cap:
             self.db.set("delivery_hold:" + binding["item_id"], "limits")
             self.db.execute("UPDATE bindings SET paused=1 WHERE item_id=?", (binding["item_id"],))
             self.db.notify(
@@ -562,6 +602,9 @@ class Engine:
         )
 
     async def extend(self, row, binding):
+        binding = await self.purchase_binding(
+            binding, min(row["price"], binding.get("_auto_revenue", row["price"]))
+        )
         target = self.owned_rental(row["buyer_id"], row["target_order_id"])
         if not target or not target["expires_at"] or target["expires_at"] <= now():
             self.fail(row["id"], "rental_not_active")
@@ -577,6 +620,8 @@ class Engine:
             currency = wallet(self.db)
             if not affordable(await self.kosell.balance(), quote, currency):
                 raise ServiceError("insufficient_" + currency.lower() + "_balance")
+            binding = await self.purchase_binding(binding, binding.get("_auto_revenue", row["price"]))
+            self.check_cost(cost, binding)
             # A crash after this commit always requires manual reconciliation.
             request = {
                 "uid": target["rental_uid"],

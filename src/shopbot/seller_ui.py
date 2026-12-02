@@ -560,7 +560,6 @@ class SellerUI:
                 reply_markup=buttons(
                     [
                         ("Инструкция", "s:bulk-field:instruction"),
-                        ("Лимит закупки", "s:bulk-field:max_cost"),
                         ("Правила автоответов", "s:bulk-field:rules"),
                         ("Отмена", "s:cancel-bulk"),
                     ]
@@ -568,6 +567,8 @@ class SellerUI:
             )
         elif action == "bulk-field":
             await state.update_data(bulk=None)
+            if parts[2] == "max_cost":
+                return await self.catalog(message, state)
             prompt = {
                 "instruction": "Новая инструкция, до 1000 символов. '-' — очистить.",
                 "max_cost": "Максимальная закупочная стоимость, руб.",

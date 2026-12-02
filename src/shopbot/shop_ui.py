@@ -204,7 +204,7 @@ class ShopUI:
             keys.append(("→", f"v6:templates:{page + 1}"))
         keys += [("➕ Сохранить настройки лота", "v6:tplsource:0"), ("📥 Импорт JSON", "v6:tplimport"), *BACK]
         await message.answer(
-            "📋 Шаблоны\n\nСрок, лимиты и инструкция. Токены, реквизиты склада и платные действия не копируются.",
+            "📋 Шаблоны\n\nСрок, количество и инструкция. Токены, реквизиты склада и платные действия не копируются.",
             reply_markup=buttons(keys),
         )
 
@@ -368,7 +368,7 @@ class ShopUI:
             + balance_text(balance)
             + "\nОплата новых операций: "
             + self.db.get("kosell_currency", "RUB")
-            + "\nКошельки не складываются. Лимит закупки задаётся в рублях по расчёту поставщика."
+            + "\nКошельки не складываются."
             + ("\n\n" + notice if notice else ""),
             reply_markup=buttons(
                 [
@@ -464,7 +464,7 @@ class ShopUI:
             elif action == "template":
                 value = tools.get_template(self.db, p[2])
                 await message.answer(
-                    f"📋 {value['name']}\nТип: {value['mode']}\nСрок: {value['hours']} ч.\nЛимит: {money(value['max_cost'])}\nИнструкция: {value['instruction'][:800]}",
+                    f"📋 {value['name']}\nТип: {value['mode']}\nСрок: {value['hours']} ч.\nИнструкция: {value['instruction'][:800]}",
                     reply_markup=buttons(
                         [
                             ("Применить к лотам", "v6:targets:" + p[2] + ":0"),
@@ -513,18 +513,12 @@ class ShopUI:
                 lines = [
                     "📋 Подтвердите изменения",
                     f"Лотов: {len(preview['items'])}",
-                    f"Срок: {preview['value']['hours']} ч. · лимит {money(preview['value']['max_cost'])}",
+                    f"Срок: {preview['value']['hours']} ч.",
                     "Инструкция будет заменена. Пауза, поставщик и платное поднятие не меняются.",
                 ]
                 for item in list(preview["items"])[:15]:
                     row = self.db.one("SELECT hours,max_cost,title FROM bindings WHERE item_id=?", (item,))
-                    lines.append(
-                        row["title"][:35]
-                        + f" · {row['hours']} → {preview['value']['hours']} ч.; "
-                        + money(row["max_cost"])
-                        + " → "
-                        + money(preview["value"]["max_cost"])
-                    )
+                    lines.append(row["title"][:35] + f" · {row['hours']} → {preview['value']['hours']} ч.")
                 await message.answer(
                     "\n".join(lines)[:3800],
                     reply_markup=buttons([("✅ Применить", "v6:tplapply:" + preview["nonce"]), *BACK]),

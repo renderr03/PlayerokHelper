@@ -169,6 +169,8 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
                 result.issues.append("Лот не принадлежит подключённому магазину.")
             if item["status"] != "APPROVED":
                 result.issues.append("Лот не находится в активном статусе APPROVED.")
+            if binding["module"] in {"kosell", "extend"}:
+                binding = await engine.purchase_binding(binding, rub(item.get("rawPrice", item["price"])))
         if binding.get("fulfillment") in {"stars", "smm"}:
             external = engine.external.binding(item_id)
             result.binding = engine.external.fingerprint(
@@ -209,7 +211,7 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
         else:
             payload = "Логин: [логин]\nПароль: [пароль]\nДо: [срок]\nНомер аренды: [номер]"
             if not binding["product_id"] or binding["max_cost"] <= 0:
-                result.issues.append("Не настроены товар KOSell или лимит закупки.")
+                result.issues.append("Выберите товар KOSell.")
             if snapshot["services"]["kosell"]["ok"]:
                 products = {p["id"]: p for p in await kosell.products()}
                 product = products.get(binding["product_id"])
@@ -253,10 +255,9 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
                         "Расчёт KOSell: " + money(cost),
                         "Кошельки: " + balance_text(balance),
                         "Оплата: " + wallet(db),
-                        "Лимит закупки: " + money(binding["max_cost"]),
                     ]
                     if cost > binding["max_cost"]:
-                        result.issues.append("Стоимость выше лимита закупки.")
+                        result.issues.append("Стоимость у поставщика выше суммы продажи.")
                     if not affordable(balance, quote, wallet(db)):
                         result.issues.append("Недостаточно средств KOSell в выбранном кошельке.")
         result.sample = "Заказ [номер заказа]\n" + payload

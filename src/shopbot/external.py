@@ -14,6 +14,8 @@ from urllib.parse import urlsplit, urlunsplit
 from .alerts import Alerts
 from .models import ServiceError, now
 from .providers import PRESETS, ProviderClient, amount
+from .purchase_limits import apply as apply_purchase_limits
+from .purchase_limits import automatic as automatic_limits
 from .ui_texts import issue_text
 
 MODES = {"stars", "smm"}
@@ -133,6 +135,10 @@ class External:
                 "paused",
             }
         }
+        if automatic_limits(self.db, binding["item_id"]):
+            stable.pop("max_native", None)
+            stable.pop("max_cost", None)
+            stable["cost_policy"] = 1
         return hashlib.sha256(
             encoded([stable, provider["revision"], provider["settings"]]).encode()
         ).hexdigest()
@@ -197,7 +203,17 @@ class External:
                 f"Баланс {provider['title']} пополнен: {balance} {unit}.",
             )
 
+    async def effective_binding(self, binding, price=None):
+        if not automatic_limits(self.db, binding["item_id"]):
+            return binding
+        result = await self.engine.purchase_binding(binding, price)
+        provider = self.provider(binding["provider_id"])
+        return apply_purchase_limits(
+            self.db, result, result["_auto_revenue"], self.rate(provider, binding["currency"])
+        )
+
     async def preview(self, binding, destination=None, *, readonly=False):
+        binding = await self.effective_binding(binding)
         provider = self.provider(binding["provider_id"])
         if not self.enabled(provider):
             raise ServiceError("provider_not_enabled_or_checked")
@@ -290,7 +306,7 @@ class External:
             )
 
     async def input(self, order, value):
-        binding = self.binding(order["item_id"])
+        binding = await self.effective_binding(self.binding(order["item_id"]), order["price"])
         provider = self.provider(binding["provider_id"])
         destination = destination_for(order["module"], value, binding["domains"])
         before = self.fingerprint(binding, provider)
@@ -401,6 +417,7 @@ class External:
         return "Данные проверены. Смотрите сообщение по вашему заказу."
 
     async def process(self, order, binding):
+        binding = await self.effective_binding(binding, order["price"])
         row = self.db.one("SELECT * FROM provider_orders WHERE order_id=?", (order["id"],))
         if not row:
             self.ensure_order(order, binding)
@@ -457,6 +474,8 @@ class External:
                 or row["confirm_expires"] <= now()
             ):
                 return
+            binding = await self.effective_binding(binding, min(order["price"], fresh.price))
+            self.validate_quote(binding, current, fresh_quote)
             reference = str(uuid.uuid4())
             snapshot = {**binding, "destination": destination, "reference": reference}
             rate = self.rate(current, fresh_quote["currency"])
