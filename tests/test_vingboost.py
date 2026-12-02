@@ -234,7 +234,7 @@ async def test_vingboost_connection_button_and_private_key_form(panel):
     assert "VingBoost" in session.calls[-1].text
     await send("private-vingboost-key")
     row = ui.db.one("SELECT * FROM providers WHERE preset='vingboost'")
-    assert row and not row["enabled"] and ui.db.decrypt(row["token"]) == "private-vingboost-key"
+    assert row and row["enabled"] and ui.db.decrypt(row["token"]) == "private-vingboost-key"
     assert row["checked_revision"] == row["revision"]
     assert "VingBoost подключён" in session.calls[-1].text
     assert not supplier.creates

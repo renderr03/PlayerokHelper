@@ -184,7 +184,7 @@ class Conversations:
                 deal_id = rows[0]["id"] if len(rows) == 1 else ""
             if deal_id:
                 try:
-                    fresh = await self.engine.market.deal(deal_id)
+                    fresh = await self.engine.fetch_deal(deal_id)
                     if fresh.chat_id == message.chat_id:
                         self.engine.accept(fresh)
                         matched = (

@@ -8,6 +8,7 @@ from .ui_texts import issue_text
 
 
 async def product_card(ui, message, item_id, section=None):
+    ui.engine.refresh_delivery_hold(item_id)
     row = ui.db.one("SELECT rowid rid,* FROM bindings WHERE item_id=?", (item_id,))
     if not row:
         return await message.answer("📦 Товар больше не доступен. Откройте каталог товаров.")
@@ -42,7 +43,11 @@ async def product_card(ui, message, item_id, section=None):
     lines = [f"{title} {row['title'] or 'Товар'}", "", "🎮 " + MODE_NAMES.get(mode, mode)]
     keys = []
     if section == "home":
-        lines += ["⏸ Автовыдача на паузе" if row["paused"] else "▶️ Автовыдача включена"]
+        lines += [
+            "⏸ Обработка остановлена · откройте настройки выдачи"
+            if row["paused"]
+            else "⚡ Автовыдача после оплаты"
+        ]
         if row["hide_reason"]:
             lines.append("📌 " + issue_text(row["hide_reason"]))
         if external:
@@ -68,7 +73,6 @@ async def product_card(ui, message, item_id, section=None):
         if mode == "own_extend" and not row["pool_item"]:
             lines.append("🔗 Выберите пул в настройках выдачи.")
         keys = [
-            ("▶️ Включить выдачу" if row["paused"] else "⏸ Приостановить выдачу", "lotflag:paused:" + item_id),
             ("⚙️ Настроить выдачу", f"product:delivery:{rid}"),
             ("💬 Сообщения покупателям", "scope:" + item_id),
             ("🚀 Продвижение", f"product:promotion:{rid}"),

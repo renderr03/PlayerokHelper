@@ -341,16 +341,17 @@ async def test_supplier_refresh_result_survives_panel_render_and_timeout(panel, 
     assert_panel(result)
 
 
-async def test_provider_enable_auto_refreshes_and_old_confirmation_is_invalidated(panel):
+async def test_old_provider_launch_button_refreshes_without_second_switch(panel):
     ui, session, send = panel
     _, pid = configure(ui.engine, "twiboost")
     ui.db.execute("UPDATE providers SET enabled=0,checked_at=0,checked_revision=0")
     await send(callback=f"x:toggle:{pid}")
-    confirm = next(c for c in callbacks(session.calls[-1]) if c.startswith("x:confirm:"))
     assert ui.db.one("SELECT checked_at FROM providers")["checked_at"] > 0
+    assert ui.db.one("SELECT enabled FROM providers")["enabled"]
+    assert not any(c and c.startswith(("x:confirm:", "x:toggle:")) for c in callbacks(session.calls[-1]))
     await send(callback="menu:home")
-    await send(callback=confirm)
-    assert not ui.db.one("SELECT enabled FROM providers")["enabled"]
+    await send(callback=f"x:toggle:{pid}")
+    assert ui.db.one("SELECT enabled FROM providers")["enabled"]
 
 
 @pytest.mark.parametrize("accessible", [True, False])
@@ -461,7 +462,7 @@ async def test_key_form_connects_each_supported_supplier_automatically_without_p
     await send("audit-private-api-key")
     provider = ui.db.one("SELECT * FROM providers")
     assert provider["checked_revision"] == provider["revision"]
-    assert not provider["enabled"] and provider["checked_at"] > 0
+    assert provider["enabled"] and provider["checked_at"] > 0
     assert ui.db.decrypt(provider["token"]) == "audit-private-api-key"
     assert "audit-private-api-key" not in str(session.calls) and not supplier.creates
     if preset == "split":
@@ -501,7 +502,8 @@ async def test_bulk_empty_selection_guides_to_catalog_and_preview_has_readable_v
     assert "Сначала выберите лоты" in session.calls[-1].text
     await send(callback="s:select-page")
     await send(callback="s:bulk")
-    await send(callback="s:bulk-pause:1")
-    assert "Пауза: включить" in session.calls[-1].text
+    await send(callback="s:bulk-field:instruction")
+    await send("Новая инструкция")
+    assert "Инструкция: Новая инструкция" in session.calls[-1].text
     assert not ui.db.one("SELECT paused FROM bindings")["paused"]
     assert not ui.engine.market.transitions

@@ -79,7 +79,6 @@ class ExternalUI:
         balances = self.db.get("provider_balance:" + str(pid), {})
         keys = [
             ("🔄 Обновить баланс и каталог", f"x:check:{pid}"),
-            ("Остановить" if provider["enabled"] else "Запустить", f"x:toggle:{pid}"),
             (
                 "Подтверждение получателя: " + ("вкл" if settings["confirm"] else "выкл"),
                 f"x:flag:{pid}:confirm",
@@ -102,7 +101,11 @@ class ExternalUI:
         await message.answer(
             provider["title"]
             + "\n"
-            + ("Включён" if provider["enabled"] else "Выключен")
+            + (
+                "⚡ Подключён · выдача автоматическая"
+                if self.engine.external.enabled(provider)
+                else "🔌 Ожидается подключение"
+            )
             + (
                 "\n⏸ Новые закупки приостановлены. Обновите подключение и откройте незавершённые заказы."
                 if provider["enabled"] and not self.engine.external.enabled(provider)
@@ -300,43 +303,14 @@ class ExternalUI:
                 notice = "⚠️ Данные не обновлены. Откройте кабинет поставщика: ключ должен быть активен. Можно повторить загрузку позже."
             await self.provider_card(message, pid, notice=notice)
         elif action == "toggle":
+            # Old buttons refresh the connection; no second launch switch.
             pid = int(parts[2])
-            provider = self.engine.external.provider(pid)
-            if provider["enabled"]:
-                self.db.execute("UPDATE providers SET enabled=0 WHERE id=?", (pid,))
-                await self.provider_card(message, pid)
-            else:
-                if (
-                    provider["checked_revision"] != provider["revision"]
-                    or now() - (provider["checked_at"] or 0) > 300
-                ):
-                    await message.answer("⏳ Подключаю поставщика…")
-                    try:
-                        async with asyncio.timeout(15):
-                            await self.engine.external.check(pid)
-                    except (ServiceError, TimeoutError, KeyError, ValueError, TypeError, ArithmeticError):
-                        await self.provider_card(
-                            message,
-                            pid,
-                            notice="⚠️ Поставщик сейчас недоступен. Закупки не включены. Обновите ключ или повторите позже.",
-                        )
-                        return True
-                    provider = self.engine.external.provider(pid)
-                token = uuid.uuid4().hex[:12]
-                await state.update_data(
-                    external_confirm={
-                        "token": token,
-                        "kind": "launch",
-                        "provider": pid,
-                        "revision": provider["revision"],
-                    }
-                )
-                await message.answer(
-                    "▶️ Включить автовыдачу?\n\nОплаченные заказы Playerok будут закупаться с баланса поставщика в пределах лимитов ваших лотов.",
-                    reply_markup=buttons(
-                        [("Включить", "x:confirm:" + token), ("Отмена", f"x:provider:{pid}")]
-                    ),
-                )
+            try:
+                async with asyncio.timeout(15):
+                    await self.engine.external.check(pid)
+            except (ServiceError, TimeoutError, ValueError, KeyError, TypeError, ArithmeticError):
+                pass
+            await self.provider_card(message, pid)
         elif action == "flag":
             pid = int(parts[2])
             key = parts[3]
@@ -419,7 +393,7 @@ class ExternalUI:
                 raise ValueError("Предпросмотр устарел")
             with self.db.transaction():
                 self.db.execute(
-                    "INSERT INTO bindings(item_id,title,module,fulfillment,max_cost,instruction,paused) VALUES (?,?,'stock',?,?,?,1)",
+                    "INSERT INTO bindings(item_id,title,module,fulfillment,max_cost,instruction,paused) VALUES (?,?,'stock',?,?,?,0)",
                     (
                         wizard["item_id"],
                         wizard["title"],
@@ -442,9 +416,7 @@ class ExternalUI:
                     ),
                 )
             await state.clear()
-            await message.answer(
-                "✅ Лот сохранён\n\nВключите выдачу в карточке лота. Автоснятие продажи выключено."
-            )
+            await message.answer("✅ Товар сохранён\n\n⚡ Автовыдача работает автоматически после оплаты.")
             await self.external_lot(message, wizard["item_id"])
         elif action == "lotedit":
             row = self.db.one("SELECT item_id FROM bindings WHERE rowid=?", (int(parts[2]),))

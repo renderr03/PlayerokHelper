@@ -216,6 +216,16 @@ def workflow_diagnostics(db):
                 "delivery_paused": bool(binding["paused"]) if binding else None,
             }
         )
+        mapping = db.get("order_binding:" + row["id"], {})
+        snapshot_id = mapping.get("snapshot_item_id") if isinstance(mapping, dict) else None
+        if isinstance(snapshot_id, str) and re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", snapshot_id
+        ):
+            orders[-1]["snapshot_item_id"] = snapshot_id
+        attempt = db.get("binding_resolution:" + row["id"], {})
+        reason = attempt.get("reason") if isinstance(attempt, dict) else None
+        if reason in {"resolved", "not_found", "ambiguous", "unavailable"}:
+            orders[-1]["binding_resolution"] = reason
     return {
         "lots": lots,
         "orders": orders,

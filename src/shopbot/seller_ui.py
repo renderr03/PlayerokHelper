@@ -562,8 +562,6 @@ class SellerUI:
                         ("Инструкция", "s:bulk-field:instruction"),
                         ("Лимит закупки", "s:bulk-field:max_cost"),
                         ("Правила автоответов", "s:bulk-field:rules"),
-                        ("Поставить на паузу", "s:bulk-pause:1"),
-                        ("Снять паузу", "s:bulk-pause:0"),
                         ("Отмена", "s:cancel-bulk"),
                     ]
                 ),
@@ -577,7 +575,8 @@ class SellerUI:
             }[parts[2]]
             await self.seller_prompt(message, state, "bulk", prompt, bulk_field=parts[2])
         elif action == "bulk-pause":
-            await self.bulk_preview(message, state, "paused", int(parts[2]))
+            await state.update_data(bulk=None)
+            await self.catalog(message, state)
         elif action == "apply":
             await self.apply_bulk(message, state, parts[2])
         elif action == "cancel-bulk":

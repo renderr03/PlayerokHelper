@@ -744,6 +744,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 _, field, item_id = data.split(":", 2)
                 if field not in {"paused", "auto_restore", "auto_bump"}:
                     return
+                if field == "paused":
+                    return await self.lot(message, item_id)
                 self.db.execute(f"UPDATE bindings SET {field}=1-{field} WHERE item_id=?", (item_id,))
                 return await self.lot(message, item_id)
             if data.startswith("lotedit:"):
@@ -856,7 +858,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                         ),
                     )
                 self.db.audit("refund_requested", order_id)
-                fresh = await self.engine.market.deal(order_id)
+                fresh = await self.engine.fetch_deal(order_id)
                 if fresh.status != "ROLLED_BACK":
                     # Persist pending intent to prevent repeated callback after an uncertain refund.
                     key = "refund_pending:" + order_id
@@ -869,7 +871,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                         if not exc.ambiguous:
                             self.db.set(key, False)
                         raise
-                self.engine.accept(await self.engine.market.deal(order_id))
+                self.engine.accept(await self.engine.fetch_deal(order_id))
                 return await self.order_card(message, order_id)
             if data.startswith("sent:"):
                 row = self.engine.order(data[5:])

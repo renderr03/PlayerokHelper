@@ -12,6 +12,7 @@ from .db import Database
 from .external import MODES, External
 from .loyalty import Loyalty
 from .models import Deal, ServiceError, money, now, rub, timestamp
+from .order_binding import resolve as resolve_binding
 from .rentals import Rentals
 from .ui_texts import issue_text
 from .wallets import affordable, charge, number, rate, wallet
@@ -27,9 +28,52 @@ class Engine:
         self._locks: dict[str, asyncio.Lock] = {}
         self._purchase_lock = asyncio.Lock()
         self.external = External(self)
+        self.automatic_delivery_defaults()
+
+    def automatic_delivery_defaults(self):
+        if self.db.get("automatic_delivery_v068"):
+            return
+        pending = self.db.get("visibility_test_pending") or {}
+        with self.db.transaction():
+            for binding in self.db.all("SELECT item_id,max_cost FROM bindings WHERE paused=1"):
+                item_id = binding["item_id"]
+                held = self.db.one(
+                    "SELECT id FROM orders WHERE item_id=? AND (cost>? OR stage='review') LIMIT 1",
+                    (item_id, binding["max_cost"]),
+                )
+                if not held and (not isinstance(pending, dict) or pending.get("item_id") != item_id):
+                    self.db.execute("UPDATE bindings SET paused=0 WHERE item_id=?", (item_id,))
+                elif held:
+                    self.db.set("delivery_hold:" + item_id, "limits")
+            self.db.execute("UPDATE providers SET enabled=1 WHERE checked_revision=revision AND checked_at>0")
+            self.db.set("automatic_delivery_v068", True)
+
+    def refresh_delivery_hold(self, item_id):
+        if self.db.get("delivery_hold:" + item_id) != "limits":
+            return
+        binding = self.db.one("SELECT max_cost FROM bindings WHERE item_id=?", (item_id,))
+        for row in self.db.all(
+            "SELECT p.native_amount,p.currency,e.max_native,e.currency expected_currency FROM provider_orders p "
+            "JOIN orders o ON o.id=p.order_id JOIN external_bindings e ON e.item_id=o.item_id "
+            "WHERE o.item_id=? AND p.native_amount IS NOT NULL",
+            (item_id,),
+        ):
+            if row["currency"] != row["expected_currency"] or number(row["native_amount"]) > number(
+                row["max_native"]
+            ):
+                return
+        if binding and not self.db.one(
+            "SELECT id FROM orders WHERE item_id=? AND (cost>? OR stage='review') LIMIT 1",
+            (item_id, binding["max_cost"]),
+        ):
+            self.db.execute("UPDATE bindings SET paused=0 WHERE item_id=?", (item_id,))
+            self.db.set("delivery_hold:" + item_id, None)
 
     def order(self, order_id):
         return self.db.one("SELECT * FROM orders WHERE id=?", (order_id,))
+
+    async def fetch_deal(self, order_id):
+        return await resolve_binding(self, await self.market.deal(order_id))
 
     def update(self, order_id: str, **fields):
         allowed = {
@@ -143,7 +187,7 @@ class Engine:
                     )
             if (
                 old["stage"] == "ignored"
-                and old["item_id"] == deal.item_id
+                and (old["item_id"] == deal.item_id or old["item_id"] == deal.snapshot_item_id)
                 and binding
                 and not binding["paused"]
                 and not old["historical"]
@@ -152,6 +196,7 @@ class Engine:
                 and not deal.problem
                 and self.untouched_order(old)
             ):
+                self.db.execute("UPDATE orders SET item_id=? WHERE id=?", (deal.item_id, deal.id))
                 self.update(
                     deal.id, stage="new", module=binding.get("fulfillment") or binding["module"], error=None
                 )
@@ -278,13 +323,14 @@ class Engine:
                 self.fail(order_id, "unexpected_delivery_stage", review=True)
                 return
             try:
-                fresh = await self.market.deal(order_id)
+                fresh = await self.fetch_deal(order_id)
                 self.accept(fresh)
                 row = self.order(order_id)
                 if fresh.problem or fresh.status == "ROLLED_BACK":
                     return
                 if row["stage"] == "new" and fresh.status != "PAID":
                     return
+                self.refresh_delivery_hold(row["item_id"])
                 binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (row["item_id"],))
                 if not binding:
                     self.fail(order_id, "binding_missing")
@@ -462,6 +508,7 @@ class Engine:
             self.db.set("delivery_required:" + row["id"], bool(result.get("delivery")))
         binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (row["item_id"],))
         if binding and cost is not None and cost > binding["max_cost"]:
+            self.db.set("delivery_hold:" + binding["item_id"], "limits")
             self.db.execute("UPDATE bindings SET paused=1 WHERE item_id=?", (binding["item_id"],))
             self.db.notify(
                 f"KOSell изменил цену при закупке заказа {row['id']}: {money(cost)}. "
@@ -563,6 +610,7 @@ class Engine:
                     row, f"Аренда продлена до {self.expiry(expiry)}.", actual_cost
                 )
             if actual_cost > binding["max_cost"]:
+                self.db.set("delivery_hold:" + binding["item_id"], "limits")
                 self.db.execute("UPDATE bindings SET paused=1 WHERE item_id=?", (binding["item_id"],))
                 self.db.notify(
                     f"Продление {row['id']} стоило выше лимита. Лот поставлен на ручную паузу.",
@@ -635,7 +683,7 @@ class Engine:
                     continue
                 if row["order_id"]:
                     order = self.order(row["order_id"])
-                    fresh = await self.market.deal(row["order_id"])
+                    fresh = await self.fetch_deal(row["order_id"])
                     self.accept(fresh)
                     if row["purpose"].startswith("bonus:") and not Loyalty(self).validate_send(row):
                         continue
@@ -710,7 +758,7 @@ class Engine:
         for job in self.db.all("SELECT * FROM jobs WHERE state='pending' AND due_at<=?", (now(),)):
             order = self.order(job["order_id"])
             kind = job["kind"]
-            fresh = await self.market.deal(order["id"])
+            fresh = await self.fetch_deal(order["id"])
             self.accept(fresh)
             order = self.order(order["id"])
             cancel = fresh.problem or fresh.status == "ROLLED_BACK"
@@ -752,7 +800,7 @@ class Engine:
         async for order_id in self.market.recent_deal_ids(
             None if historical else ["PAID", "PENDING", "SENT"]
         ):
-            self.accept(await self.market.deal(order_id), historical=historical)
+            self.accept(await self.fetch_deal(order_id), historical=historical)
             self.db.set("checked:" + order_id, now())
             seen.add(order_id)
         if historical:
@@ -765,7 +813,7 @@ class Engine:
         ):
             delay = 15 if row["market_status"] in {"PAID", "PENDING", "SENT"} else 300
             if row["id"] not in seen and now() - self.db.get("checked:" + row["id"], 0) >= delay:
-                self.accept(await self.market.deal(row["id"]))
+                self.accept(await self.fetch_deal(row["id"]))
                 self.db.set("checked:" + row["id"], now())
         for row in self.db.all(
             "SELECT id FROM orders WHERE historical=0 AND stage NOT IN "

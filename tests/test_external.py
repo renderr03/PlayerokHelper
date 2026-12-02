@@ -442,17 +442,13 @@ async def test_provider_client_rejects_redirects_without_leaking_key_or_retrying
         await client.close()
 
 
-async def test_telegram_stars_setup_launch_confirmation_and_lot_wizard(panel):
+async def test_telegram_stars_connects_automatically_and_saved_lot_is_ready(panel):
     ui, session, send = panel
     supplier, pid = configure(ui.engine, item_id="existing")
     ui.db.execute("UPDATE providers SET enabled=0")
     await send(callback=f"x:check:{pid}")
-    await send(callback=f"x:toggle:{pid}")
-    callback = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
-    await send(callback=callback, user=999)
-    assert not ui.db.one("SELECT enabled FROM providers")["enabled"]
-    await send(callback=callback)
     assert ui.db.one("SELECT enabled FROM providers")["enabled"]
+    assert f"x:toggle:{pid}" not in str(session.calls[-1].reply_markup)
     await send(callback="x:new:stars")
     await send("40ed7272-a692-44cd-b6ce-5d3d1cb2b086")
     await send("100 Stars")
@@ -465,7 +461,7 @@ async def test_telegram_stars_setup_launch_confirmation_and_lot_wizard(panel):
     callback = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
     await send(callback=callback)
     row = ui.db.one("SELECT * FROM bindings WHERE title='100 Stars'")
-    assert row["fulfillment"] == "stars" and row["paused"] == 1
+    assert row["fulfillment"] == "stars" and row["paused"] == 0
     assert "Загрузить склад" not in str(session.calls[-1].reply_markup)
     assert not supplier.creates and "TEST_SECRET_TOKEN" not in str(session.calls)
 

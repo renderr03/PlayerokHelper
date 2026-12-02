@@ -47,6 +47,8 @@ class Deal:
     rating: int | None = None
     completed_at: float | None = None
     review_text: str | None = None
+    item_identity: dict | None = None
+    snapshot_item_id: str = ""
 
 
 @dataclass(frozen=True)

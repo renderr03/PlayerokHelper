@@ -320,6 +320,14 @@ class Playerok:
             rating=testimonial.get("rating"),
             completed_at=timestamp(d["completedAt"]) if d.get("completedAt") else None,
             review_text=str(testimonial.get("text") or "")[:3000],
+            item_identity={
+                "seller": (item.get("user") or {}).get("id"),
+                "slug": item.get("slug"),
+                "game": (item.get("game") or {}).get("id"),
+                "category": (item.get("category") or {}).get("id"),
+                "description": item.get("description"),
+                "attachments": sorted(a["id"] for a in item.get("attachments") or [] if a.get("id")),
+            },
         )
 
     async def messages(self, chat_id: str, since: float = 0) -> list[Message]:

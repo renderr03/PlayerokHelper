@@ -194,9 +194,10 @@ async def test_complete_vingboost_ui_creation_and_enabling_delivery_never_hides_
         await send(value)
     save = next(c for c in callbacks(session.calls[-1]) if c and c.startswith("x:save:"))
     await send(callback=save)
-    assert ui.db.one("SELECT paused FROM bindings WHERE item_id=?", (ITEM,))["paused"]
+    assert not ui.db.one("SELECT paused FROM bindings WHERE item_id=?", (ITEM,))["paused"]
     await Listings(ui.engine).tick()
     await send(callback="lotflag:paused:" + ITEM)
+    assert not ui.db.one("SELECT paused FROM bindings WHERE item_id=?", (ITEM,))["paused"]
     await Listings(ui.engine).tick()
     assert not ui.engine.market.transitions
     assert not supplier.creates and not ui.db.all("SELECT * FROM orders")

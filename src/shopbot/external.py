@@ -179,7 +179,7 @@ class External:
             raise ServiceError("provider_check_failed") from None
         with self.db.transaction():
             self.db.execute(
-                "UPDATE providers SET checked_at=?,checked_revision=? WHERE id=? AND revision=?",
+                "UPDATE providers SET enabled=1,checked_at=?,checked_revision=? WHERE id=? AND revision=?",
                 (now(), provider["revision"], provider_id, provider["revision"]),
             )
             self.db.set("provider_balance:" + str(provider_id), {k: str(v) for k, v in balances.items()})
@@ -404,6 +404,28 @@ class External:
         row = self.db.one("SELECT * FROM provider_orders WHERE order_id=?", (order["id"],))
         if not row:
             self.ensure_order(order, binding)
+            # A link can arrive before an old ignored order is resolved. Reuse
+            # only the latest fresh buyer input in an unambiguous paid chat.
+            active = self.db.one(
+                "SELECT count(*) n FROM orders WHERE chat_id=? AND market_status='PAID' AND problem=0",
+                (order["chat_id"],),
+            )["n"]
+            cached = self.db.one(
+                "SELECT * FROM chat_messages WHERE chat_id=? AND sender='buyer' AND created_at>=? "
+                "ORDER BY created_at DESC,id DESC LIMIT 1",
+                (order["chat_id"], max(order["created_at"], now() - 600)),
+            )
+            if active == 1 and cached and self.db.get("order_binding:" + order["id"]):
+                try:
+                    value = self.db.decrypt(cached["ciphertext"])
+                    destination_for(order["module"], value, binding["domains"])
+                    await self.input(order, value)
+                except (ServiceError, ValueError, KeyError, TypeError, ArithmeticError):
+                    return
+                self.db.execute(
+                    "UPDATE outbox SET state='cancelled' WHERE order_id=? AND purpose='external_input' AND state='pending'",
+                    (order["id"],),
+                )
             return
         if row["state"] != "ready":
             return
@@ -421,7 +443,7 @@ class External:
                 return self.invalidate(row, "provider_preflight_failed")
             if fresh_quote.get("recipient_ref") != quote.get("recipient_ref"):
                 return self.invalidate(row, "provider_recipient_changed")
-            fresh = await self.engine.market.deal(order["id"])
+            fresh = await self.engine.fetch_deal(order["id"])
             self.engine.accept(fresh)
             current = self.provider(provider["id"])
             if (
@@ -524,6 +546,7 @@ class External:
         if result["cost_known"]:
             self.engine.update(order["id"], cost=cost)
         if amount(result["amount"]) > amount(snapshot["max_native"]) or cost > snapshot["max_cost"]:
+            self.db.set("delivery_hold:" + order["item_id"], "limits")
             self.db.execute("UPDATE bindings SET paused=1 WHERE item_id=?", (order["item_id"],))
             self.db.notify(
                 f"Закупка {order['id']} превысила лимит. Лот приостановлен.",
@@ -545,7 +568,7 @@ class External:
             self.review(order["id"], "provider_" + state, "partial" if state == "partial" else "review")
 
     async def complete(self, order_id, snapshot):
-        self.engine.accept(await self.engine.market.deal(order_id))
+        self.engine.accept(await self.engine.fetch_deal(order_id))
         order = self.engine.order(order_id)
         if order["market_status"] == "ROLLED_BACK" or order["problem"]:
             self.engine.update(order_id, delivered_at=order["delivered_at"] or now())
@@ -576,7 +599,7 @@ class External:
             raise ValueError(
                 "Автовозврат разрешён только при подтверждённом нулевом выполнении и нулевых затратах"
             )
-        fresh = await self.engine.market.deal(order_id)
+        fresh = await self.engine.fetch_deal(order_id)
         self.engine.accept(fresh)
         if fresh.status == "ROLLED_BACK" or fresh.problem or fresh.status != "PAID":
             return
@@ -586,7 +609,7 @@ class External:
         self.db.set(key, True)
         try:
             await self.engine.market.refund(order_id)
-            self.engine.accept(await self.engine.market.deal(order_id))
+            self.engine.accept(await self.engine.fetch_deal(order_id))
         except ServiceError:
             self.db.notify(
                 "↩️ Playerok не вернул результат возврата. Откройте заказ: " + order_id,
@@ -624,9 +647,7 @@ class External:
                     )
         for row in self.db.all("SELECT order_id FROM provider_orders WHERE state='ready' LIMIT 40"):
             await self.engine.process(row["order_id"])
-        for provider in self.db.all(
-            "SELECT * FROM providers WHERE enabled=1 AND coalesce(checked_at,0)<?", (now() - 300,)
-        ):
+        for provider in self.db.all("SELECT * FROM providers WHERE coalesce(checked_at,0)<?", (now() - 300,)):
             try:
                 await self.check(provider["id"])
             except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
