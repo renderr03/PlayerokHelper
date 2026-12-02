@@ -140,6 +140,30 @@ async def test_missing_listing_price_stops_before_supplier_purchase(app, price):
     assert not kosell.rents and not market.sends
 
 
+@pytest.mark.parametrize(
+    "state,cost,release",
+    [
+        ("processing", 50000, False),
+        ("review", 100, False),
+        ("partial", 100, False),
+        ("processing", 100, True),
+    ],
+)
+async def test_background_removes_old_ceiling_hold_only_after_expenses_are_safe(app, state, cost, release):
+    from shopbot.listings import Listings
+
+    engine, db, market, supplier, deal, token = await automatic_external(app)
+    await confirm(engine, deal, token)
+    db.execute("UPDATE bindings SET paused=1,max_cost=1")
+    db.execute("UPDATE provider_orders SET state=?,cost_rub=?,cost_known=0", (state, cost))
+    # Provider amounts can be known before the final charge is confirmed.
+    db.execute("UPDATE orders SET cost=100")
+    db.set("delivery_hold:" + deal.item_id, "limits")
+    row = db.one("SELECT * FROM bindings")
+    await Listings(engine).availability(row, {}, None, {})
+    assert bool(db.one("SELECT paused FROM bindings")["paused"]) != release
+
+
 @pytest.mark.parametrize("mode", ["kosell", "smm", "stars"])
 async def test_product_cards_do_not_show_price_thresholds_or_explain_internal_calculation(panel, mode):
     ui, session, send = panel

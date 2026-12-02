@@ -57,9 +57,20 @@ class Engine:
         if automatic_limits(self.db, item_id):
             for row in self.db.all("SELECT stage,cost,price FROM orders WHERE item_id=?", (item_id,)):
                 if (
-                    row["stage"] == "review"
+                    row["stage"] in {"review", "rent_pending", "extending"}
                     or row["cost"] is not None
                     and row["cost"] > purchase_budget(self.db, row["price"])
+                ):
+                    return
+            for row in self.db.all(
+                "SELECT p.state,p.cost_rub,o.price FROM provider_orders p JOIN orders o ON o.id=p.order_id "
+                "WHERE o.item_id=?",
+                (item_id,),
+            ):
+                if (
+                    row["state"] in {"creating", "review", "partial"}
+                    or row["cost_rub"] is not None
+                    and row["cost_rub"] > purchase_budget(self.db, row["price"])
                 ):
                     return
             self.db.execute("UPDATE bindings SET paused=0 WHERE item_id=?", (item_id,))

@@ -20,6 +20,10 @@ class Listings:
         self.lock = asyncio.Lock()
 
     async def availability(self, binding, products, balance, quotes=None):
+        self.engine.refresh_delivery_hold(binding["item_id"])
+        paused = self.db.one("SELECT paused FROM bindings WHERE item_id=?", (binding["item_id"],))
+        if paused:
+            binding = {**binding, "paused": paused["paused"]}
         if binding["module"] in {"kosell", "extend"}:
             binding = await self.engine.purchase_binding(binding)
         if self.db.get("paused") or binding["paused"]:
