@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -898,30 +899,48 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                             [("🔌 Подключения", "connect:home"), ("‹ Заказ", "order:" + order_id)]
                         ),
                     )
-                self.db.audit("refund_requested", order_id)
-                fresh = await self.engine.fetch_deal(order_id)
-                if fresh.status != "ROLLED_BACK":
-                    # Persist pending intent to prevent repeated callback after an uncertain refund.
-                    key = "refund_pending:" + order_id
-                    if self.db.get(key):
-                        return await message.answer("Возврат уже отправлялся. Проверьте состояние сделки.")
-                    self.db.set(key, True)
-                    try:
-                        await self.engine.market.refund(order_id)
-                    except ServiceError as exc:
-                        if not exc.ambiguous:
-                            self.db.set(key, False)
-                        raise
-                self.engine.accept(await self.engine.fetch_deal(order_id))
+                async with self.engine._locks.setdefault(order_id, asyncio.Lock()):
+                    self.db.audit("refund_requested", order_id)
+                    fresh = await self.engine.fetch_deal(order_id)
+                    if fresh.status != "ROLLED_BACK":
+                        # Persist pending intent to prevent repeated callback after an uncertain refund.
+                        key = "refund_pending:" + order_id
+                        if self.db.get(key):
+                            return await message.answer(
+                                "Возврат уже отправлялся. Проверьте состояние сделки."
+                            )
+                        self.db.set(key, True)
+                        try:
+                            await self.engine.market.refund(order_id)
+                        except ServiceError as exc:
+                            if not exc.ambiguous:
+                                self.db.set(key, False)
+                            raise
+                    self.engine.accept(await self.engine.fetch_deal(order_id))
                 return await self.order_card(message, order_id)
             if data.startswith("sent:"):
                 row = self.engine.order(data[5:])
                 if not row or row["stage"] != "delivered" or row["problem"]:
                     return await message.answer("Сначала нужна подтверждённая выдача без открытой проблемы.")
-                self.engine.schedule(row["id"], "mark_sent", now())
-                # Explicit action authorizes this job regardless of automatic setting.
-                self.db.set("manual_mark:" + row["id"], True)
-                return await message.answer("Отметка выполнения поставлена в очередь.")
+                if row["market_status"] != "PAID":
+                    return await message.answer("Откройте заказ, чтобы увидеть его текущий статус.")
+                job_id = row["id"] + ":mark_sent"
+                with self.db.transaction():
+                    self.engine.schedule(row["id"], "mark_sent", now())
+                    self.db.execute(
+                        "UPDATE jobs SET state='pending',due_at=? WHERE id=? AND state IN ('failed','cancelled')",
+                        (now(), job_id),
+                    )
+                    self.db.set("manual_mark:" + row["id"], True)
+                    job = self.db.one("SELECT state FROM jobs WHERE id=?", (job_id,))
+                return await message.answer(
+                    {
+                        "pending": "Отметка выполнения поставлена в очередь.",
+                        "executing": "Отметка отправляется в Playerok.",
+                        "done": "Отметка выполнения уже отправлена.",
+                        "uncertain": "Бот сверяет результат предыдущей отметки с Playerok.",
+                    }[job["state"]]
+                )
             if data.startswith("retry:"):
                 row = self.engine.order(data[6:])
                 if not row or row["stage"] != "failed":

@@ -146,6 +146,9 @@ class Database:
             "INSERT INTO audit(event,reference,created_at) VALUES (?,?,?)", (event, reference, now())
         )
 
+    def is_admin(self, target):
+        return any(str(admin) == str(target) for admin in self.get("admins", []))
+
     def notify(self, text: str, dedup: str, order_id=None, *, purpose="message"):
         for admin in self.get("admins", []):
             self.enqueue(

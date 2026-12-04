@@ -68,6 +68,12 @@ class LiveCards:
             (now() - 30 * 86400, now() - 5),
         )
         for row in rows:
+            if not self.db.is_admin(row["target"]):
+                self.db.execute(
+                    "DELETE FROM live_order_cards WHERE target=? AND order_id=?",
+                    (row["target"], row["order_id"]),
+                )
+                continue
             kind = (
                 "confirmed"
                 if row["market_status"] in {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}

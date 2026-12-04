@@ -291,9 +291,15 @@ class Playerok:
                     yield row["id"]
 
     async def deal(self, deal_id: str) -> Deal:
+        return await self._deal(deal_id, fresh=False)
+
+    async def fresh_deal(self, deal_id: str) -> Deal:
+        return await self._deal(deal_id, fresh=True)
+
+    async def _deal(self, deal_id: str, *, fresh: bool) -> Deal:
         d = (
             await self.graphql(
-                "deal", {"id": deal_id, "hasSupportAccess": False, "showForbiddenImage": False}
+                "deal", {"id": deal_id, "hasSupportAccess": False, "showForbiddenImage": False}, fresh=fresh
             )
         )["deal"]
         item = d["item"]

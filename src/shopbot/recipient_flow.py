@@ -7,7 +7,7 @@ import re
 from .models import ServiceError, now
 
 
-def targets(text, mode, domains):
+def targets(text, mode, domains, *, keep_reference=False):
     from .external import destination_for
 
     found = re.findall(
@@ -15,18 +15,20 @@ def targets(text, mode, domains):
     )
     if not found and mode == "stars" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", text):
         found = [text]
-    result = set()
+    result = {}
     for value in found:
         value = value.rstrip(".,!;)")
         if value.startswith("t.me/"):
             value = "https://" + value
         try:
-            result.add(destination_for(mode, value, domains))
+            normalized = destination_for(mode, value, domains)
+            if value != normalized or normalized not in result:
+                result[normalized] = value
         except ValueError:
             continue
     if len(result) > 1:
         raise ValueError("В сообщении несколько получателей. Пришлите одну ссылку или один @username.")
-    return next(iter(result), None)
+    return next(iter(result.values() if keep_reference else result), None)
 
 
 class RecipientFlow:
@@ -118,7 +120,9 @@ class RecipientFlow:
             matches = {}
             try:
                 for row in rows:
-                    value = targets(text, row["module"], self.binding(row["item_id"])["domains"])
+                    value = targets(
+                        text, row["module"], self.binding(row["item_id"])["domains"], keep_reference=True
+                    )
                     if value:
                         matches[row["id"]] = value
             except ValueError as exc:
@@ -155,7 +159,7 @@ class RecipientFlow:
             if not current or current["state"] not in {"waiting_input", "draft", "ready"}:
                 return "Заказ уже передан поставщику. Получатель больше не меняется."
             try:
-                await self.input(self.engine.order(row["id"]), value)
+                await self.input(self.engine.order(row["id"]), value, confirm_bare=True)
             except (ServiceError, ValueError, KeyError, TypeError, ArithmeticError):
                 self.db.notify(
                     "🧾 Не удалось принять получателя. Откройте заказ и подключение поставщика.",

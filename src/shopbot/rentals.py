@@ -99,10 +99,12 @@ class Rentals:
                 with self.db.transaction():
                     self.db.execute("UPDATE own_accounts SET state='reset' WHERE id=?", (row["id"],))
                     self.db.execute("UPDATE own_leases SET state='reset' WHERE order_id=?", (order_id,))
-                    self.db.execute(
+                    cancelled = self.db.execute(
                         "UPDATE outbox SET state='cancelled' WHERE order_id=? AND purpose='delivery' AND state='pending'",
                         (order_id,),
-                    )
+                    ).rowcount
+                    if cancelled and row["market_status"] != "ROLLED_BACK":
+                        self.engine.fail(order_id, "rental_expired_before_delivery", review=True)
                     self.db.notify(
                         f"Собственный аккаунт #{row['id']}: аренда {order_id} завершена. "
                         "Смените доступ и подтвердите готовность к новой выдаче.",

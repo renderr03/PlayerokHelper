@@ -175,8 +175,7 @@ fi
 echo "[4/6] Установка пакетов"
 .venv/bin/python -m pip install --disable-pip-version-check -c constraints.txt .
 echo "[5/6] Настройка: вводите токен только после соответствующего приглашения"
-.venv/bin/playerokhelper setup --directory "$SHOPBOT_TARGET"
-.venv/bin/playerokhelper telegram-check
+.venv/bin/playerokhelper setup --directory "$SHOPBOT_TARGET" --verify-telegram
 echo "PlayerokHelper установлен в: $SHOPBOT_TARGET"
 if [[ "${SHOPBOT_AUTOSTART:-1}" == "1" ]]; then
     echo "[6/6] Запуск службы и обновлятора"

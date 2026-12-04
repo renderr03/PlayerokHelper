@@ -91,7 +91,7 @@ def env_text(original: str, updates: dict[str, str]):
     return "\n".join(lines) + "\n"
 
 
-def configure(directory: Path, terminal: Console, *, connections=False):
+def configure(directory: Path, terminal: Console, *, connections=False, verify_token=None):
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / ".env"
@@ -129,6 +129,8 @@ def configure(directory: Path, terminal: Console, *, connections=False):
             admins = ",".join(dict.fromkeys(ids))
             break
         terminal.write("Введите положительный числовой Telegram ID, например 123456789.")
+    if verify_token:
+        verify_token(token)
     updates = {"TELEGRAM_BOT_TOKEN": token, "ADMIN_IDS": admins, "STOCK_ENCRYPTION_KEY": key}
     if connections:
         api_key = terminal.ask("API-ключ KOSell (Enter — сохранить или настроить позже): ", secret=True)
@@ -160,6 +162,11 @@ def configure(directory: Path, terminal: Console, *, connections=False):
     )
 
 
-def setup(directory: Path, *, connections=False):
+def setup(directory: Path, *, connections=False, verify_token=None):
     with console() as (input_stream, output_stream):
-        configure(directory, Console(input_stream, output_stream), connections=connections)
+        configure(
+            directory,
+            Console(input_stream, output_stream),
+            connections=connections,
+            verify_token=verify_token,
+        )

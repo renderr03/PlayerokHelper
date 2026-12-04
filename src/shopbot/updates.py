@@ -210,17 +210,18 @@ class Updates:
         }
         if result.get("status") not in messages:
             return
-        self.db.set("update_result_seen", result["nonce"])
-        self.db.set("update_last_result", result)
-        history = self.db.get("update_history", [])
-        self.db.set("update_history", [result, *history][:10])
-        self.db.notify(
-            messages[result["status"]]
-            + (
-                " Откройте главное меню, чтобы продолжить работу."
-                if result["status"] == "success"
-                else " Подробности — в статусе обновления."
-            ),
-            "update-result:" + result["nonce"],
-            purpose="update_result:" + result["status"],
-        )
+        with self.db.transaction():
+            self.db.set("update_result_seen", result["nonce"])
+            self.db.set("update_last_result", result)
+            history = self.db.get("update_history", [])
+            self.db.set("update_history", [result, *history][:10])
+            self.db.notify(
+                messages[result["status"]]
+                + (
+                    " Откройте главное меню, чтобы продолжить работу."
+                    if result["status"] == "success"
+                    else " Подробности — в статусе обновления."
+                ),
+                "update-result:" + result["nonce"],
+                purpose="update_result:" + result["status"],
+            )

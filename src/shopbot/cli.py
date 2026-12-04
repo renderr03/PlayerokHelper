@@ -16,6 +16,7 @@ from .kosell import KOSell
 from .models import ServiceError, now, rub
 from .providers import PRESETS
 from .runtime import market_from_config, readiness, serve
+from .visibility_recovery import restore_visibility, visibility_item
 
 
 async def doctor(config):
@@ -55,26 +56,26 @@ async def _verify_visibility(config, item_id):
         before = await market.profile()
         if not market.visibility:
             raise ServiceError("visibility_contract_missing")
-        item = await market.item(item_id)
+        if db.get("visibility_test_pending"):
+            raise ServiceError("visibility_recovery_required")
+        item = await visibility_item(market, item_id)
         if (item.get("user") or {}).get("id") != market.user_id or item["status"] != "APPROVED":
             raise ServiceError("test_requires_own_active_listing")
         # If a previous attempt failed, do not leave a stale success proof.
         db.set("visibility_proof", None)
         db.audit("visibility_test_started", item_id)
-        hidden = False
+        pending = {
+            "item_id": item_id,
+            "account_id": market.user_id,
+            "phase": "hide_requested",
+            "at": now(),
+        }
+        db.set("visibility_test_pending", pending)
         try:
             await market.set_visible(item_id, False)
-            hidden = True
+            db.set("visibility_test_pending", {**pending, "phase": "hide_verified"})
         finally:
-            # Restore even if the hide response was lost; verify actual state first.
-            current = await market.item(item_id)
-            if current["status"] in market.visibility["hide"]["hidden_statuses"]:
-                await market.set_visible(item_id, True)
-        if not hidden:
-            raise ServiceError("hide_roundtrip_uncertain")
-        restored = await market.item(item_id)
-        if restored["status"] != "APPROVED":
-            raise ServiceError("restore_not_verified")
+            await restore_visibility(db, market)
         after = await market.profile()
         if rub(after["balance"]["value"]) < rub(before["balance"]["value"]):
             raise ServiceError("visibility_test_balance_decreased_check_transactions")
@@ -111,6 +112,9 @@ def main():
     setup_parser.add_argument(
         "--connections", action="store_true", help="Также настроить KOSell и сессию Playerok"
     )
+    setup_parser.add_argument(
+        "--verify-telegram", action="store_true", help="Проверить токен перед сохранением"
+    )
     service_parser = sub.add_parser(
         "install-service", help="Создать systemd-службу, включить автозапуск и запустить бота"
     )
@@ -130,7 +134,17 @@ def main():
         from .setup_console import setup
 
         try:
-            setup(args.directory, connections=args.connections)
+
+            def verify_token(token):
+                asyncio.run(telegram_check(token))
+
+            setup(
+                args.directory,
+                connections=args.connections,
+                verify_token=verify_token if args.verify_telegram else None,
+            )
+        except ServiceError as exc:
+            parser.exit(2, "Настройки не сохранены: " + exc.code + "\n")
         except (EOFError, KeyboardInterrupt):
             parser.exit(2, "Настройка отменена.\n")
         except (ValueError, OSError):
@@ -176,7 +190,7 @@ def main():
         elif args.command == "doctor":
             raise SystemExit(asyncio.run(doctor(config)))
         elif args.command == "telegram-check":
-            asyncio.run(telegram_check(config))
+            asyncio.run(telegram_check(config.token))
         elif args.command == "verify-visibility":
             import uuid
 
@@ -194,10 +208,10 @@ def main():
         parser.exit(2, "Ошибка настройки: " + type(exc).__name__ + ". Проверьте .env и файлы подключения.\n")
 
 
-async def telegram_check(config):
+async def telegram_check(token):
     from aiogram import Bot
 
-    bot = Bot(config.token)
+    bot = Bot(token)
     try:
         try:
             profile = await bot.get_me()

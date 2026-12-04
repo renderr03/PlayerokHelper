@@ -63,7 +63,7 @@ elif cmd=='git':
     elif '--show-current' in args: print('main')
     elif 'diff' in args: sys.exit(cfg.get('dirty',0))
 elif cmd=='playerokhelper':
-    sys.exit(cfg.get(args[0]+'_fail',0))
+    sys.exit(cfg.get(args[0]+'_fail',0) or (cfg.get('telegram-check_fail',0) if '--verify-telegram' in args else 0))
 elif cmd=='curl' and cfg.get('loader'):
     print('echo LOADER_STARTED')
 """
@@ -138,7 +138,7 @@ def test_ready_system_does_not_require_root_or_run_apt_and_preserves_configurati
     assert not any(c[0] in {"apt-get", "sudo"} for c in calls)
     assert (project / ".env").read_text() == "PRIVATE_CONFIGURATION=keep-me\n"
     assert "PRIVATE_CONFIGURATION" not in result.stdout + result.stderr
-    assert any(c[0] == "playerokhelper" and c[1] == "telegram-check" for c in calls)
+    assert any(c[:2] == ["playerokhelper", "setup"] and "--verify-telegram" in c for c in calls)
 
 
 def test_unprivileged_install_uses_sudo_without_changing_installation_user(tmp_path):

@@ -240,10 +240,10 @@ class ProviderClient:
             raise ServiceError("provider_missing_order_id", ambiguous=True)
         return remote
 
-    async def status(self, remote, snapshot):
+    async def status(self, remote, snapshot, *, invoice_offset=0):
         if self.kind == "split":
             # payment_succeeded alone is NOT proof of delivery. Reconcile the invoice.
-            for offset in range(0, 1000, 100):
+            for offset in range(invoice_offset, invoice_offset + 1000, 100):
                 data = await self.split("GET", "/user/invoices", params={"limit": 100, "offset": offset})
                 rows = data["items"]
                 row = next((r for r in rows if str(r["id"]) == remote), None)
@@ -284,8 +284,8 @@ class ProviderClient:
                         "cost_known": state == "completed" or bool(payment.get("paid_at")),
                     }
                 if len(rows) < 100:
-                    break
-            raise ServiceError("provider_invoice_not_found")
+                    return {"invoice_offset": 0}
+            return {"invoice_offset": invoice_offset + 1000}
         data = await self.smm("status", order=remote)
         mapping = {
             "pending": "processing",

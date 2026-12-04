@@ -30,6 +30,8 @@ class Conversations:
         self.ignore_messages()
 
     def cache_message(self, message):
+        if message.created_at < now() - 30 * 86400:
+            return
         Media(self.db).incoming(message)
         sender = "seller" if message.user_id == self.engine.market.user_id else "buyer"
         needs = (
@@ -354,10 +356,14 @@ class Conversations:
             if not response.get("success") or not response.get("code"):
                 self.reply(message, "KOSell пока не выдал код. Попробуйте позже.")
                 return
-            self.reply(
-                message,
+            self.db.enqueue(
+                "playerok",
+                message.chat_id,
                 f"Steam Guard: {response['code']}\n"
                 f"Срок действия: {response.get('expires_in') or 'ограничен'} сек.",
+                "guard:" + message.id,
+                order_id=rental["id"],
+                purpose="guard",
                 expires_at=now() + (response.get("expires_in") or 30),
             )
             return

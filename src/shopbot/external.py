@@ -259,7 +259,8 @@ class External(RecipientFlow):
         if not self.enabled(provider):
             raise ServiceError("provider_not_enabled_or_checked")
         if self.db.get("provider_retry:" + str(provider["id"]), 0) > now():
-            raise ServiceError("provider_check_cooldown")
+            retry_at = self.db.get("provider_retry:" + str(provider["id"]), 0)
+            raise ServiceError("provider_check_cooldown", retry_after=max(1, int(retry_at - now()) + 1))
         self.rate(provider, binding["currency"])
         if amount(binding["max_native"]) <= 0 or binding["max_cost"] <= 0:
             raise ServiceError("provider_cost_limit_required")
@@ -346,7 +347,7 @@ class External(RecipientFlow):
                 purpose="external_input",
             )
 
-    async def input(self, order, value):
+    async def input(self, order, value, *, confirm_bare=False):
         binding = await self.effective_binding(self.binding(order["item_id"]), order["price"])
         provider = self.provider(binding["provider_id"])
         destination = destination_for(order["module"], value, binding["domains"])
@@ -378,7 +379,9 @@ class External(RecipientFlow):
                 ),
             )
             self.engine.update(order["id"], stage="external_confirm")
-            if self.settings(provider)["confirm"]:
+            if self.settings(provider)["confirm"] or (
+                confirm_bare and order["module"] == "stars" and value.strip().casefold() == destination
+            ):
                 text = (
                     f"Заказ {order['id']}\nПолучатель: {destination}\n{quote['label']}\nКоличество: {binding['quantity']}\n"
                     + self.confirmation_hint(order)
@@ -499,7 +502,7 @@ class External(RecipientFlow):
                 try:
                     value = self.db.decrypt(cached["ciphertext"])
                     destination_for(order["module"], value, binding["domains"])
-                    await self.input(order, value)
+                    await self.input(order, value, confirm_bare=True)
                 except (ServiceError, ValueError, KeyError, TypeError, ArithmeticError):
                     return
                 self.db.execute(
@@ -519,7 +522,20 @@ class External(RecipientFlow):
             destination = self.db.decrypt(row["destination"])
             try:
                 fresh_quote = await self.preview(binding, destination)
-            except (ServiceError, ValueError, KeyError, TypeError, ArithmeticError):
+            except ServiceError as exc:
+                if exc.retry_after or exc.code in {
+                    "provider_timeout",
+                    "provider_network",
+                    "provider_exchange_rate_required",
+                    "provider_http_500",
+                    "provider_http_502",
+                    "provider_http_503",
+                    "provider_http_504",
+                }:
+                    self.db.set("retry:" + order["id"], now() + (exc.retry_after or 30))
+                    return
+                return self.invalidate(row, "provider_preflight_failed")
+            except (ValueError, KeyError, TypeError, ArithmeticError):
                 return self.invalidate(row, "provider_preflight_failed")
             if fresh_quote.get("recipient_ref") != quote.get("recipient_ref"):
                 return self.invalidate(row, "provider_recipient_changed")
@@ -617,7 +633,20 @@ class External(RecipientFlow):
             return self.review(order["id"], "provider_credentials_changed")
         self.db.execute("UPDATE provider_orders SET next_poll=? WHERE order_id=?", (now() + 60, order["id"]))
         async with self.client(provider) as client:
-            result = await client.status(row["remote_id"], snapshot)
+            if provider["preset"] == "split":
+                cursor_key = "split_invoice_offset:" + order["id"]
+                result = await client.status(
+                    row["remote_id"], snapshot, invoice_offset=self.db.get(cursor_key) or 0
+                )
+                if "invoice_offset" in result:
+                    self.db.set(cursor_key, result["invoice_offset"])
+                    if result["invoice_offset"] == 0:
+                        raise ServiceError("provider_invoice_not_found")
+                    return
+                if self.db.get(cursor_key):
+                    self.db.set(cursor_key, 0)
+            else:
+                result = await client.status(row["remote_id"], snapshot)
         if result["currency"] != row["currency"]:
             return self.review(order["id"], "provider_currency_changed")
         cost = self.cost(result["amount"], amount(row["rub_rate"]))
@@ -683,21 +712,41 @@ class External(RecipientFlow):
             )
         fresh = await self.engine.fetch_deal(order_id)
         self.engine.accept(fresh)
-        if fresh.status == "ROLLED_BACK" or fresh.problem or fresh.status != "PAID":
+        if (
+            fresh.status != "PAID"
+            or fresh.problem
+            or self.db.get("paused")
+            or not self.db.get("live_enabled")
+        ):
             return
         key = "refund_pending:" + order_id
+        retry_key = "auto_refund_retry:" + order_id
         if self.db.get(key):
+            self.db.set(retry_key, False)
             return
         self.db.set(key, True)
         try:
             await self.engine.market.refund(order_id)
-            self.engine.accept(await self.engine.fetch_deal(order_id))
-        except ServiceError:
+        except ServiceError as exc:
+            with self.db.transaction():
+                if not exc.ambiguous:
+                    self.db.set(key, False)
+                if exc.retry_after and not exc.ambiguous:
+                    self.db.execute(
+                        "UPDATE provider_orders SET next_poll=? WHERE order_id=?",
+                        (now() + exc.retry_after, order_id),
+                    )
+                    self.db.set(retry_key, True)
+                    return
+                self.db.set(retry_key, False)
             self.db.notify(
                 "↩️ Playerok не вернул результат возврата. Откройте заказ: " + order_id,
                 "provider-refund-review:" + order_id,
                 order_id,
             )
+        else:
+            self.db.set(retry_key, False)
+            self.engine.accept(await self.engine.fetch_deal(order_id))
 
     async def tick(self):
         if self.db.get("paused") or not self.db.get("live_enabled"):
@@ -727,7 +776,30 @@ class External(RecipientFlow):
                         "provider-poll:" + row["order_id"] + ":" + str(int(now() // 3600)),
                         row["order_id"],
                     )
-        for row in self.db.all("SELECT order_id FROM provider_orders WHERE state='ready' LIMIT 40"):
+        for row in self.db.all(
+            "SELECT p.* FROM provider_orders p JOIN orders o ON o.id=p.order_id "
+            "WHERE p.state='rejected' AND p.next_poll<=? AND o.market_status='PAID'",
+            (now(),),
+        ):
+            oid = row["order_id"]
+            if (
+                self.db.get("auto_refund_retry:" + oid)
+                and self.settings(self.provider(row["provider_id"]))["auto_refund"]
+            ):
+                async with self.engine._locks.setdefault(oid, asyncio.Lock()):
+                    try:
+                        await self.refund(oid)
+                    except ServiceError as exc:
+                        self.db.set("auto_refund_retry:" + oid, not self.db.get("refund_pending:" + oid))
+                        self.db.execute(
+                            "UPDATE provider_orders SET next_poll=? WHERE order_id=?",
+                            (now() + max(30, exc.retry_after), oid),
+                        )
+        for row in self.db.all(
+            "SELECT p.order_id FROM provider_orders p LEFT JOIN settings s ON s.key='retry:'||p.order_id "
+            "WHERE p.state='ready' AND (s.value IS NULL OR CAST(s.value AS REAL)<=?) ORDER BY p.updated_at LIMIT 40",
+            (now(),),
+        ):
             await self.engine.process(row["order_id"])
         for provider in self.db.all("SELECT * FROM providers"):
             if not ProviderHealth(self.engine).due(provider):

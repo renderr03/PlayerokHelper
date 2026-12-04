@@ -127,7 +127,7 @@ class Listings:
                 may_hide = not external or auto_hide or self.db.get("paused")
                 global_hide = self.db.get("global_hide:" + item_id, False)
                 may_restore = not external or auto_hide or global_hide
-                if not may_hide and not may_restore:
+                if not may_hide and not may_restore and not (binding["auto_restore"] or binding["auto_bump"]):
                     self.db.execute(
                         "UPDATE bindings SET healthy_count=?,hide_reason=? WHERE item_id=?",
                         (0 if reason else binding["healthy_count"] + 1, reason, item_id),
@@ -135,6 +135,8 @@ class Listings:
                     continue
                 try:
                     item = await self.engine.market.item(item_id)
+                    if not item or (item.get("user") or {}).get("id") != self.engine.market.user_id:
+                        raise ServiceError("listing_unavailable")
                     record(self.engine, binding, item, quotes)
                     intent = self.db.get("visibility_intent:" + item_id)
                     if (
@@ -191,7 +193,7 @@ class Listings:
                         self.db.set("global_hide:" + item_id, False)
                         self.db.notify(f"Лот {item_id} снова доступен", f"restore:{item_id}:{int(now())}")
                         continue
-                    if self.db.get("paused"):
+                    if self.db.get("paused") or (binding["hidden_by_bot"] and not may_restore):
                         continue
                     if binding["auto_restore"] and item["status"] in {"SOLD", "EXPIRED"}:
                         if now() - binding["last_listing_action"] >= 300:

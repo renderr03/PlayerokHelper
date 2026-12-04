@@ -43,6 +43,7 @@ TASK_LABELS = {
     "listings": "Управление лотами",
     "jobs": "Отложенные действия",
     "delivery": "Отправка уведомлений",
+    "playerok-delivery": "Отправка сообщений в Playerok",
     "providers": "Заказы поставщиков",
     "local": "Отчёты и обслуживание",
     "versions": "Поиск обновлений",
@@ -136,25 +137,40 @@ class Runtime:
         if self.db.get("last_backup_day") != day:
             self.db.backup(self.config.data_dir / "backups")
             self.db.set("last_backup_day", day)
-        report_time = self.db.get("report_time")
+        hour, minute = map(int, self.db.get("report_time").split(":"))
+        boundary = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        last_day = self.db.get("last_report_day")
+        if local < boundary:
+            boundary -= timedelta(days=1)
+        report_day = boundary.date().isoformat()
+        end = boundary.timestamp()
+        start = self.db.get("last_report_end")
+        if start is None:
+            start = (
+                datetime.fromisoformat(last_day)
+                .replace(hour=hour, minute=minute, tzinfo=self.engine.tz)
+                .timestamp()
+                if last_day
+                else (boundary - timedelta(days=1)).timestamp()
+            )
         if (
             self.db.get("daily_report")
-            and local.strftime("%H:%M") >= report_time
-            and self.db.get("last_report_day") != day
+            and (last_day or local.date() == boundary.date())
+            and report_day != last_day
+            and start < end
         ):
-            start = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-            end = local.timestamp()
             path = self.analytics.export(
-                self.config.data_dir / "reports" / f"daily-{day}.xlsx", start=start, end=end
+                self.config.data_dir / "reports" / f"daily-{report_day}.xlsx", start=start, end=end
             )
             caption = Cards(self.engine).daily(start, end)
             with self.db.transaction():
                 self.db.set("report_caption:" + path.name, self.db.encrypt(caption))
                 for admin in self.config.admins:
                     self.db.enqueue(
-                        "telegram", str(admin), path.name, f"daily:{day}:{admin}", purpose="report"
+                        "telegram", str(admin), path.name, f"daily:{report_day}:{admin}", purpose="report"
                     )
-                self.db.set("last_report_day", day)
+                self.db.set("last_report_day", report_day)
+                self.db.set("last_report_end", end)
         # Reports contain buyer identifiers: bound their local retention.
         for path in (self.config.data_dir / "reports").glob("*.xlsx"):
             if path.stat().st_mtime < now() - timedelta(days=7).total_seconds():
@@ -213,16 +229,17 @@ class Runtime:
         ids = request.get("ids", [])
         if not ids or request.get("next", 0) > now():
             return
-        for oid in ids[:5]:
+        retry = request.setdefault("retry", {})
+        for oid in [oid for oid in ids if retry.get(oid, 0) <= now()][:5]:
             try:
                 self.engine.accept(await self.engine.fetch_deal(oid), historical=True)
-            except ServiceError:
-                request["next"] = now() + 60
-                self.db.set("reviews_pending", request)
-                return
-            request["ids"].remove(oid)
-            request["done"] = request.get("done", 0) + 1
-            self.db.set("reviews_pending", request)
+            except (ServiceError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+                retry[oid] = now() + max(60, getattr(exc, "retry_after", 0))
+            else:
+                ids.remove(oid)
+                retry.pop(oid, None)
+                request["done"] = request.get("done", 0) + 1
+        self.db.set("reviews_pending", request)
         if not request["ids"]:
             self.db.set("reviews_synced", now())
 
@@ -230,8 +247,11 @@ class Runtime:
         await Rates(self.db).refresh()
 
     async def delivery_cycle(self):
-        await self.engine.flush(self.ui.send_admin)
+        await self.engine.flush_channel("telegram", self.ui.send_admin)
         await self.ui.live_cards.refresh()
+
+    async def playerok_delivery_cycle(self):
+        await self.engine.flush_channel("playerok", self.ui.send_admin)
 
     async def external_cycle(self):
         await self.engine.external.tick()
@@ -254,7 +274,17 @@ class Runtime:
             await asyncio.to_thread(prune_updates, self.updates.directory)
             self.db.set("last_update_cleanup", now())
             self.db.set("cleanup_result_seen", result_nonce)
-        self.db.execute("DELETE FROM chat_messages WHERE created_at<?", (now() - 30 * 86400,))
+        if now() - self.db.get("last_chat_cleanup", 0) >= 3600:
+            cutoff = now() - 30 * 86400
+            with self.db.transaction():
+                self.db.execute("DELETE FROM chat_messages WHERE created_at<?", (cutoff,))
+                # Keep deduplication and reconciliation metadata, wipe delivered chat content.
+                self.db.execute(
+                    "UPDATE outbox SET ciphertext='' WHERE created_at<? AND ciphertext!='' "
+                    "AND state IN ('sent','cancelled') AND purpose IN ('card:message','manual_reply','guard','reply')",
+                    (cutoff,),
+                )
+                self.db.set("last_chat_cleanup", now())
         Media(self.db).prune()
 
     async def version_cycle(self):
@@ -311,6 +341,7 @@ class Runtime:
             ("listings", self.listing_cycle, 60),
             ("jobs", self.jobs_cycle, self.config.poll_seconds),
             ("delivery", self.delivery_cycle, 2),
+            ("playerok-delivery", self.playerok_delivery_cycle, 2),
             ("providers", self.external_cycle, 15),
             ("local", self.local_cycle, 15),
             ("versions", self.version_cycle, 60),

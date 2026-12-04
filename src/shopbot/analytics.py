@@ -57,20 +57,7 @@ class Analytics:
         commission = (
             int(Decimal(gross) * Decimal(str(fee_percent)) / 100) if fee_percent is not None else None
         )
-        expenses = self.db.all(
-            "SELECT * FROM expenses WHERE created_at>=? AND created_at<? AND state IN ('paid','reserved')",
-            (start, end or now() + 1),
-        )
-        if item_id:
-            expenses = [e for e in expenses if e["item_id"] == item_id]
-        if module:
-            bindings = {
-                b["item_id"]
-                for b in self.db.all(
-                    "SELECT item_id FROM bindings WHERE coalesce(nullif(fulfillment,''),module)=?", (module,)
-                )
-            }
-            expenses = [e for e in expenses if e["item_id"] in bindings]
+        expenses = self.expenses(start, end, item_id, module)
         promotion = sum(e["amount"] for e in expenses if e["state"] == "paid" and e["kind"] != "bonus")
         bonus_cost = sum(e["amount"] for e in expenses if e["state"] == "paid" and e["kind"] == "bonus")
         order_ids = {r["id"] for r in rows}
@@ -136,6 +123,20 @@ class Analytics:
             "profit": gross - costs - promotion - bonus_cost - (commission or 0),
             "complete": complete,
         }
+
+    def expenses(self, start, end, item_id, module):
+        sql = "SELECT e.* FROM expenses e WHERE e.created_at>=? AND e.created_at<?"
+        args = [start, end if end is not None else now() + 1]
+        if item_id:
+            sql += " AND e.item_id=?"
+            args.append(item_id)
+        if module:
+            sql += (
+                " AND COALESCE((SELECT o.module FROM orders o WHERE o.id=e.order_id),"
+                "(SELECT COALESCE(NULLIF(b.fulfillment,''),b.module) FROM bindings b WHERE b.item_id=e.item_id))=?"
+            )
+            args.append(module)
+        return self.db.all(sql, args)
 
     def text(self, **filters):
         s = self.summary(**filters)
@@ -284,14 +285,7 @@ class Analytics:
                 if r["module"] in {"extend", "own_extend"}
             ),
         )
-        expense_rows = self.db.all(
-            "SELECT * FROM expenses WHERE created_at>=? AND created_at<?", (start, end or now() + 1)
-        )
-        if item_id:
-            expense_rows = [e for e in expense_rows if e["item_id"] == item_id]
-        if module:
-            ids = {r["item_id"] for r in rows}
-            expense_rows = [e for e in expense_rows if e["item_id"] in ids]
+        expense_rows = self.expenses(start, end, item_id, module)
         sheet(
             "Расходы",
             ["Операция", "Лот", "Вид", "Сумма, коп.", "Статус", "День"],
