@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.3"><img src="https://img.shields.io/badge/Версия-0.7.3-39CDA4" alt="Версия 0.7.3"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.4"><img src="https://img.shields.io/badge/Версия-0.7.4-39CDA4" alt="Версия 0.7.4"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -32,6 +32,10 @@
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
+
+## 0.7.4 — эмодзи Pulsar в Telegram
+
+Значки набора «Pulsar · Импульс» появляются в меню и карточках магазина, когда Telegram разрешает боту использовать кастомные эмодзи. [Набор эмодзи](https://t.me/addemoji/pulsar_pulse_by_PulsarMarketBot) · [Что изменилось](docs/releases/v0.7.4.md)
 
 ## 0.7.3 — исправления автовыдачи и обработки заказов
 

@@ -28,6 +28,7 @@ from .models import ServiceError, now
 from .playerok import Playerok
 from .presence import Presence
 from .presentation import Cards
+from .pulsar_emoji import PulsarEmoji
 from .rates import Rates
 from .rentals import Rentals
 from .telegram_ui import TelegramUI, dispatcher
@@ -383,6 +384,7 @@ async def serve(config: Config):
     engine = Engine(db, market, kosell, config.timezone)
     ui = TelegramUI(bot, engine, config.admins, config.data_dir, config.project_dir)
     ui.connection_config = config
+    bot.session.middleware(PulsarEmoji(config.admins))
     dp = dispatcher(ui)
 
     async def handle_error(event: ErrorEvent):
