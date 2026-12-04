@@ -133,3 +133,23 @@ CREATE TABLE IF NOT EXISTS automation_rules (
  priority INTEGER NOT NULL DEFAULT 0,delay INTEGER NOT NULL DEFAULT 0,cooldown INTEGER NOT NULL DEFAULT 60,enabled INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS kosell_charges (order_id TEXT PRIMARY KEY,currency TEXT NOT NULL,amount TEXT NOT NULL,rub_rate TEXT,estimated INTEGER NOT NULL DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS order_timeline (
+ id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, state TEXT NOT NULL,
+ created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_timeline_order ON order_timeline(order_id,id);
+CREATE TABLE IF NOT EXISTS live_order_cards (
+ target TEXT NOT NULL, order_id TEXT NOT NULL, message_id INTEGER NOT NULL,
+ fingerprint TEXT NOT NULL, updated_at REAL NOT NULL,
+ PRIMARY KEY(target,order_id)
+);
+CREATE TABLE IF NOT EXISTS media_objects (
+ id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_media (
+ message_id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox_media (
+ outbox_id INTEGER PRIMARY KEY, ciphertext TEXT NOT NULL
+);

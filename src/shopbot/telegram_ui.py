@@ -27,8 +27,10 @@ from .analytics import Analytics
 from .checks import connection_snapshot, preview_delivery
 from .engine import Engine
 from .external_ui import ExternalUI
+from .live_cards import LiveCards
 from .loyalty import Loyalty
 from .maintenance import update_status
+from .media_ui import MediaUI
 from .models import ServiceError, money, now, rub, timestamp
 from .navigation import NavigationMessages, PanelNavigation
 from .navigation import context as panel_context
@@ -37,6 +39,7 @@ from .presentation import markup as card_markup
 from .presentation import price as card_price
 from .presentation import safe as safe_html
 from .rentals import Rentals
+from .reviews_ui import ReviewsUI
 from .seller_ui import SellerUI
 from .shop_ui import ShopForm, ShopUI
 from .ui_routes import parent_route, view_route
@@ -94,12 +97,13 @@ class AdminOnly(BaseMiddleware):
         return await handler(event, data)
 
 
-class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
+class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
     def __init__(self, bot: Bot, engine: Engine, admins, data_dir, project_dir=None):
         self.bot, self.engine, self.db = bot, engine, engine.db
         self.data_dir = data_dir
         self.analytics = Analytics(self.db)
         self.cards = Cards(engine)
+        self.live_cards = LiveCards(self)
         self.updates = Updates(self.db, project_dir)
         self.router = Router()
         maintenance = self.updates.folder / "maintenance.json" if self.updates.folder else None
@@ -147,6 +151,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         r.message.register(self.help)
 
     async def start(self, message: Message, state: FSMContext):
+        await self.clear_photo_preview(state, message.chat.id)
         await state.clear()
         await self.expire_logins(message.chat.id)
         self.db.set("update_offer", None)
@@ -181,6 +186,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         )
 
     async def cancel(self, message, state):
+        await self.clear_photo_preview(state, message.chat.id)
         data = await state.get_data()
         panel = panel_context.get()
         route = view_route(data.get("_nav_origin", "")) or (panel.parent if panel else "menu:home")
@@ -472,7 +478,15 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             data = self.cards.route(data)
             if data is None:
                 return await message.answer("Это событие больше не доступно. Откройте рабочее окно.")
+            route = view_route(data)
+            if panel and route:
+                panel.route, panel.parent = route, parent_route(route)
+                panel.persist()
+        if data == "reply_view":
+            return await self.view_photo_preview(message, state)
         if not data.startswith("reply_send:"):
+            await self.clear_photo_preview(state, message.chat.id)
+            await state.update_data(reply_images=[], reply_image_updates=[])
             # Navigating away invalidates a reply preview before another chat can
             # become the target of a delayed click from the previous screen.
             await state.update_data(reply_nonce=None, reply_text=None)
@@ -518,6 +532,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         if data != "connect:visibility:run" and not data.startswith("connect:visibility:run:"):
             await state.set_state(None)
         try:
+            if data.startswith("reviews:") and view_route(data):
+                return await self.reviews(message, data, state)
+            if data.startswith("orderhistory:") and view_route(data):
+                return await self.order_history(message, int(data.split(":")[1]))
             if await self.shop_callback(message, data, state):
                 return
             if data == "connect:status":
@@ -814,20 +832,11 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                     return
                 await state.set_state(Form.reply)
                 await state.update_data(chat_id=order["chat_id"])
-                return await message.answer(f"Ответ в чат {order['chat_id']}. Пришлите текст.")
-            if data.startswith("reply_send:"):
-                context = await state.get_data()
-                if "reply_text" not in context or data.split(":", 1)[1] != context.get("reply_nonce"):
-                    return await message.answer("Предпросмотр устарел. Подготовьте ответ заново.")
-                self.db.enqueue(
-                    "playerok",
-                    context["chat_id"],
-                    context["reply_text"],
-                    "operator_reply:" + str(uuid.uuid4()),
-                    purpose="manual_reply",
+                return await message.answer(
+                    f"Ответ в чат {order['chat_id']}. Пришлите текст или фотографии с подписью."
                 )
-                await state.clear()
-                return await message.answer("Ответ поставлен в очередь.")
+            if data.startswith("reply_send:"):
+                return await self.queue_reply(message, state, data.split(":", 1)[1])
             if data.startswith("resume:"):
                 order = self.engine.order(data[7:])
                 if order:
@@ -1183,6 +1192,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                 [
                     ("💬 Чаты и заказы", "s:inbox:new:0"),
                     ("🧾 Все заказы", "orders:0"),
+                    ("⭐ Отзывы", "reviews:home"),
                     ("👥 Мои покупатели", "v6:customers:0"),
                     ("🔔 Центр событий", "menu:attention"),
                     ("‹ Назад", "menu:home"),
@@ -1570,23 +1580,20 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
         parts = (message.text or "").split(maxsplit=2)
         if len(parts) < 3 or not self.db.one("SELECT id FROM chats WHERE id=?", (parts[1],)):
             return await message.answer("Выберите чат в рабочем окне и нажмите «Ответить».")
-        await state.update_data(chat_id=parts[1], reply_nonce=None, reply_text=None)
+        await self.clear_photo_preview(state, message.chat.id)
+        await state.update_data(
+            chat_id=parts[1], reply_nonce=None, reply_text=None, reply_images=[], reply_image_updates=[]
+        )
         await self.reply_preview(message, state, parts[2])
 
     async def reply_input(self, message, state):
+        if message.photo or message.document:
+            return await self.photo_input(message, state)
+        await self.clear_photo_preview(state, message.chat.id)
         await self.reply_preview(message, state, message.text or "")
 
     async def reply_preview(self, message, state, text):
-        if not 1 <= len(text) <= 3500:
-            return await message.answer("Текст от 1 до 3500 символов.")
-        nonce = uuid.uuid4().hex[:12]
-        await state.update_data(reply_text=text, reply_nonce=nonce)
-        await state.set_state(None)
-        context = await state.get_data()
-        await message.answer(
-            f"Ответ в чат {context['chat_id']}:\n{text}",
-            reply_markup=keyboard([("Отправить", "reply_send:" + nonce), ("Отмена", "menu:home")]),
-        )
+        return await self.media_reply_preview(message, state, text)
 
     async def orders(self, message, page, *, attention=False):
         where = " WHERE stage IN ('review','failed') OR problem=1" if attention else ""
@@ -1641,6 +1648,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
             rows.append(("Повторить безопасную обработку", "retry:" + order_id))
         if row["stage"] == "review" and row["module"] == "extend":
             rows.append(("Сверить выполненное продление", "reconcile:" + order_id))
+        rid = self.db.one("SELECT rowid rid FROM orders WHERE id=?", (order_id,))["rid"]
+        rows.append(("🕒 История", "orderhistory:" + str(rid)))
         markup = keyboard(rows + [("‹ Заказы", "orders:0")])
         markup.inline_keyboard.insert(
             0,
@@ -1785,7 +1794,11 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI):
                         [[("📈 Аналитика", "card:analytics"), ("⚙️ Настройки отчёта", "card:reports")]]
                     ),
                 )
+            elif purpose.startswith("card:order:") and purpose != "card:order:review":
+                return await self.live_cards.send(target, order_id, purpose.rsplit(":", 1)[1])
             elif purpose == "card:message" or purpose.startswith("card:order:"):
+                if purpose == "card:message":
+                    await self.incoming_photos(target, json.loads(text))
                 card = (
                     self.cards.message(text)
                     if purpose == "card:message"

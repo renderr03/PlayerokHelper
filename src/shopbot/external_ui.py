@@ -98,6 +98,17 @@ class ExternalUI:
             f"{k}: {v['value']} ₽ (до {self.engine.expiry(v['at'] + 86400)})"
             for k, v in settings["rates"].items()
         )
+        from .rates import Rates
+
+        automatic_rates = []
+        for unit in balances:
+            actual = "USDT" if provider["preset"] == "split" and unit == "USD" else unit
+            current = Rates(self.db).value(actual)
+            if current is not None and actual != "RUB":
+                cached = self.db.get("fx:" + actual) or {}
+                automatic_rates.append(f"{actual}: {current} ₽ · {self.engine.expiry(cached.get('at'))}")
+        if automatic_rates:
+            rates = ", ".join(automatic_rates)
         await message.answer(
             provider["title"]
             + "\n"

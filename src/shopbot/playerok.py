@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from importlib.resources import files
 from pathlib import Path
 
@@ -304,6 +305,8 @@ class Playerok:
         if not buyer.get("id") or not d.get("chat", {}).get("id"):
             raise ServiceError("playerok_missing_buyer_or_chat")
         testimonial = d.get("testimonial") or {}
+        if testimonial.get("status") in {"DELETED", "HIDDEN", "REMOVED", "REJECTED"}:
+            testimonial = {}
         return Deal(
             id=d["id"],
             item_id=item["id"],
@@ -318,6 +321,7 @@ class Playerok:
             category=(item.get("category") or {}).get("name", ""),
             problem=bool(d.get("hasProblem")),
             rating=testimonial.get("rating"),
+            review_at=timestamp(testimonial["createdAt"]) if testimonial.get("createdAt") else None,
             completed_at=timestamp(d["completedAt"]) if d.get("completedAt") else None,
             review_text=str(testimonial.get("text") or "")[:3000],
             item_identity={
@@ -328,6 +332,19 @@ class Playerok:
                 "description": item.get("description"),
                 "attachments": sorted(a["id"] for a in item.get("attachments") or [] if a.get("id")),
             },
+            buyer_inputs=tuple(
+                str(v)[:2000]
+                for v in [
+                    *[r.get("value") for r in (d.get("obtainingFields") or [])[:10] if isinstance(r, dict)],
+                    *[
+                        r.get("value")
+                        for r in (d.get("automationObtainingFields") or [])[:10]
+                        if isinstance(r, dict)
+                    ],
+                    d.get("commentFromBuyer"),
+                ]
+                if isinstance(v, str) and v.strip()
+            ),
         )
 
     async def messages(self, chat_id: str, since: float = 0) -> list[Message]:
@@ -361,6 +378,11 @@ class Playerok:
                         bool(d.get("isAutoResponse")),
                         event_name(d.get("event"), d.get("text") or ""),
                         str((d.get("deal") or {}).get("id") or "")[:128],
+                        tuple(
+                            {"id": str(a.get("id") or ""), "url": a["url"]}
+                            for a in (d.get("images") or ([d["file"]] if d.get("file") else []))[:10]
+                            if isinstance(a, dict) and isinstance(a.get("url"), str)
+                        ),
                     )
                 )
             if rows and all(timestamp(d["createdAt"]) < since for d in rows):
@@ -379,11 +401,39 @@ class Playerok:
             for row in rows:
                 yield row
 
-    async def send_message(self, chat_id: str, text: str) -> str:
+    async def upload_image(self, chat_id, data):
+        query = (
+            files("shopbot").joinpath("contracts/upload-chat-image-into-temporary-store.graphql").read_text()
+        )
+        payload = {
+            "operationName": "uploadChatImageIntoTemporaryStore",
+            "query": query,
+            "variables": {
+                "file": None,
+                "input": {"chatId": chat_id, "clientAttachmentId": str(uuid.uuid4())},
+            },
+        }
+        async with self._requests:
+            try:
+                response = await self.client.post(
+                    "/graphql",
+                    data={"operations": json.dumps(payload), "map": '{"1":["variables.file"]}'},
+                    files={"1": ("image.jpg", data, "image/jpeg")},
+                )
+                response.raise_for_status()
+                body = response.json()
+                remote = body["data"]["uploadChatImageIntoTemporaryStore"]["id"]
+                if body.get("errors") or not isinstance(remote, str) or not remote:
+                    raise ValueError("Invalid image response")
+                return remote
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                raise ServiceError("playerok_image_upload_failed") from None
+
+    async def send_message(self, chat_id: str, text: str, *, images=()) -> str:
         data = await self.graphql(
             "createChatMessage",
             {
-                "input": {"chatId": chat_id, "imagesIds": [], "text": text},
+                "input": {"chatId": chat_id, "imagesIds": list(images), "text": text},
                 "showForbiddenImage": False,
             },
             mutation=True,

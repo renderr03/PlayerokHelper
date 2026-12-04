@@ -16,6 +16,7 @@ from .models import ServiceError, now
 from .providers import PRESETS, ProviderClient, amount
 from .purchase_limits import apply as apply_purchase_limits
 from .purchase_limits import automatic as automatic_limits
+from .recipient_flow import RecipientFlow
 from .ui_texts import issue_text
 
 MODES = {"stars", "smm"}
@@ -79,7 +80,7 @@ def save_provider(db, preset, token):
         db.audit("provider_credentials_changed", preset)
 
 
-class External:
+class External(RecipientFlow):
     def __init__(self, engine):
         self.engine, self.db = engine, engine.db
         self.locks = {}
@@ -156,6 +157,12 @@ class External:
     def rate(self, provider, unit):
         if unit == "RUB":
             return Decimal(1)
+        from .rates import Rates
+
+        accounting_unit = "USDT" if provider["preset"] == "split" and unit == "USD" else unit
+        automatic = Rates(self.db).value(accounting_unit)
+        if automatic is not None:
+            return automatic
         rate = self.settings(provider)["rates"].get(unit, {})
         value = amount(rate.get("value", 0))
         if not value or now() - rate.get("at", 0) > 86400:
@@ -299,7 +306,7 @@ class External:
             self.db.enqueue(
                 "playerok",
                 order["chat_id"],
-                f"Заказ {order['id']}: отправьте {kind}. При нескольких заказах: !получатель {order['id']} данные.",
+                f"📦 {order['title'][:150]}\nОтправьте {kind}. Можно обычным сообщением.",
                 "external-input:" + order["id"],
                 order_id=order["id"],
                 purpose="external_input",
@@ -340,7 +347,7 @@ class External:
             if self.settings(provider)["confirm"]:
                 text = (
                     f"Заказ {order['id']}\nПолучатель: {destination}\n{quote['label']}\nКоличество: {binding['quantity']}\n"
-                    f"Для запуска отправьте: !подтвердить {token}\nПодтверждение действует 5 минут."
+                    + self.confirmation_hint(order)
                 )
             else:
                 self.db.execute("UPDATE provider_orders SET state='ready' WHERE order_id=?", (order["id"],))
@@ -356,6 +363,9 @@ class External:
             )
 
     async def message(self, message):
+        simple = await self.simple_message(message)
+        if simple is not None:
+            return simple
         text = message.text.strip()
         command, _, rest = text.partition(" ")
         if command == "!подтвердить":
@@ -421,6 +431,25 @@ class External:
         row = self.db.one("SELECT * FROM provider_orders WHERE order_id=?", (order["id"],))
         if not row:
             self.ensure_order(order, binding)
+            saved_inputs = self.db.get("buyer_inputs:" + order["id"])
+            if saved_inputs:
+                from .recipient_flow import targets
+
+                values = set()
+                try:
+                    for raw in json.loads(self.db.decrypt(saved_inputs)):
+                        value = targets(raw, order["module"], binding["domains"])
+                        if value:
+                            values.add(value)
+                    if len(values) == 1:
+                        await self.input(order, values.pop())
+                        self.db.execute(
+                            "UPDATE outbox SET state='cancelled' WHERE order_id=? AND purpose='external_input' AND state='pending'",
+                            (order["id"],),
+                        )
+                        return
+                except (ServiceError, ValueError, KeyError, TypeError, ArithmeticError):
+                    pass
             # A link can arrive before an old ignored order is resolved. Reuse
             # only the latest fresh buyer input in an unambiguous paid chat.
             active = self.db.one(

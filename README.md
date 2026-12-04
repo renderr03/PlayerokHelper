@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.6.9"><img src="https://img.shields.io/badge/Версия-0.6.9-39CDA4" alt="Версия 0.6.9"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/Версия-0.7.0-39CDA4" alt="Версия 0.7.0"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -32,6 +32,10 @@
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
+
+## 0.7.0: фотографии, живые заказы и отзывы
+
+Отвечайте покупателю текстом или альбомом фотографий с предпросмотром. Получателя Stars/SMM можно прислать обычным сообщением, а запуск подтвердить коротким «да». Карточка заказа обновляется на месте и сохраняет историю этапов. Отзывы собраны в разделе профиля с фильтрами; курсы USD, USDT и TON обновляются в фоне. [Что изменилось и что проверено](docs/releases/v0.7.0.md).
 
 ## 0.6.9: короче настройка товаров
 

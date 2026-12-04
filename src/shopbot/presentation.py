@@ -99,6 +99,7 @@ class Cards:
         if order["stage"] == "ignored":
             row.append(("🧩 Привязка товара", "card:binding:" + rid))
         result.append(row)
+        result.append([("🕒 История", "card:history:" + rid)])
         return result
 
     def order(self, order_id, kind):
@@ -163,6 +164,9 @@ class Cards:
                     if review.get("text"):
                         text += "\n\n<b>Текст отзыва:</b>\n" + safe(review["text"], 2500)
             return Card(text, markup([[("🧾 Заказ", "card:order:" + str(order["rid"]))]]))
+        from .order_progress import progress
+
+        text += progress(self.db, order, self.engine.tz)
         if kind == "new" and order["stage"] == "ignored":
             text += (
                 "\n\n🧩 При получении заказа привязка к автовыдаче не найдена. Откройте «Привязка товара»."
@@ -186,6 +190,12 @@ class Cards:
         buyer = self.buyer(identity, data.get("buyer_id") or "не указан")
         shown = display_text(data["text"])
         system = data.get("source") == "playerok" or shown != data["text"]
+        if data.get("message_id"):
+            from .media import Media
+
+            images = Media(self.db).attachments(data["message_id"])
+            if images:
+                shown = f"📷 Фотографий: {len(images)}\n" + shown
         header = "📣 Новое сообщение от Playerok" if system else "✉️ Новое сообщение от клиента"
         text = (
             f"<b>{header}</b>\nдля <b>{self.seller()}</b>\n\n"
@@ -240,6 +250,8 @@ class Cards:
         order = self.db.one("SELECT id,item_id FROM orders WHERE rowid=?", (int(rid),))
         if not order:
             return None
+        if action == "history":
+            return "orderhistory:" + rid
         if action == "lot":
             return "lot:" + order["item_id"]
         if action == "binding":

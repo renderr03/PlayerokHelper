@@ -499,7 +499,9 @@ class SellerUI:
             if chat:
                 await state.update_data(chat_id=chat["id"])
                 await state.set_state(Form.reply)
-                await message.answer("Напишите ответ. Перед отправкой будет предпросмотр.")
+                await message.answer(
+                    "Пришлите текст или фотографии с подписью. Перед отправкой будет предпросмотр."
+                )
         elif action == "quick":
             if parts[2] == "edit":
                 await self.seller_prompt(

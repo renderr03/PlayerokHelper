@@ -23,15 +23,19 @@ from .kosell import KOSell
 from .listings import Listings
 from .loyalty import Loyalty
 from .maintenance import prune_updates
+from .media import Media
 from .models import ServiceError, now
 from .playerok import Playerok
 from .presentation import Cards
+from .rates import Rates
 from .rentals import Rentals
 from .telegram_ui import TelegramUI, dispatcher
 from .updater_worker import write
 from .updates import Updates, read_json
 
 TASK_LABELS = {
+    "reviews": "Обновление отзывов",
+    "rates": "Курс валют",
     "orders": "Новые заказы",
     "chats": "Сообщения покупателей",
     "listings": "Управление лотами",
@@ -198,8 +202,30 @@ class Runtime:
     async def jobs_cycle(self):
         await self.engine.run_jobs()
 
+    async def reviews_cycle(self):
+        request = self.db.get("reviews_pending") or {}
+        ids = request.get("ids", [])
+        if not ids or request.get("next", 0) > now():
+            return
+        for oid in ids[:5]:
+            try:
+                self.engine.accept(await self.engine.fetch_deal(oid), historical=True)
+            except ServiceError:
+                request["next"] = now() + 60
+                self.db.set("reviews_pending", request)
+                return
+            request["ids"].remove(oid)
+            request["done"] = request.get("done", 0) + 1
+            self.db.set("reviews_pending", request)
+        if not request["ids"]:
+            self.db.set("reviews_synced", now())
+
+    async def rates_cycle(self):
+        await Rates(self.db).refresh()
+
     async def delivery_cycle(self):
         await self.engine.flush(self.ui.send_admin)
+        await self.ui.live_cards.refresh()
 
     async def external_cycle(self):
         await self.engine.external.tick()
@@ -223,6 +249,7 @@ class Runtime:
             self.db.set("last_update_cleanup", now())
             self.db.set("cleanup_result_seen", result_nonce)
         self.db.execute("DELETE FROM chat_messages WHERE created_at<?", (now() - 30 * 86400,))
+        Media(self.db).prune()
 
     async def version_cycle(self):
         if getattr(self.config, "updates_enabled", False):
@@ -268,6 +295,8 @@ class Runtime:
 
     async def loop(self):
         jobs = [
+            ("rates", self.rates_cycle, 1800),
+            ("reviews", self.reviews_cycle, 5),
             ("connections", self.connections, 60),
             ("recovery", self.recovery_cycle, 30),
             ("orders", self.orders_cycle, self.config.poll_seconds),

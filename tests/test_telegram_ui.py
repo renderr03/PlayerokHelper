@@ -62,7 +62,16 @@ async def panel(app, tmp_path):
     send_state = dp.fsm.get_context(bot=bot, chat_id=42, user_id=42)
     counter = 0
 
-    async def send(text=None, callback=None, user=42, chat_type="private", source=None):
+    async def send(
+        text=None,
+        callback=None,
+        user=42,
+        chat_type="private",
+        source=None,
+        photo=None,
+        caption=None,
+        media_group_id=None,
+    ):
         nonlocal counter
         counter += 1
         actor = User(id=user, is_bot=False, first_name="Admin")
@@ -72,6 +81,9 @@ async def panel(app, tmp_path):
             chat=Chat(id=user, type=chat_type),
             from_user=actor,
             text=text,
+            photo=photo,
+            caption=caption,
+            media_group_id=media_group_id,
             entities=[MessageEntity(type="bot_command", offset=0, length=len(text.split()[0]))]
             if text and text.startswith("/")
             else None,

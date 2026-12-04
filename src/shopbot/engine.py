@@ -136,16 +136,29 @@ class Engine:
             (*fields.values(), now(), order_id),
         )
 
+        from .order_progress import record
+
+        record(self.db, self.order(order_id))
+
     def accept(self, deal: Deal, *, historical=False):
+        if deal.buyer_inputs:
+            self.db.set(
+                "buyer_inputs:" + deal.id, self.db.encrypt(json.dumps(deal.buyer_inputs, ensure_ascii=False))
+            )
+        elif self.db.get("buyer_inputs:" + deal.id):
+            self.db.set("buyer_inputs:" + deal.id, None)
         old = self.order(deal.id)
         binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (deal.item_id,))
         old_review = self.db.get("order_review:" + deal.id)
-        review_value = json.dumps({"text": deal.review_text, "rating": deal.rating}, ensure_ascii=False)
+        review_value = json.dumps(
+            {"text": deal.review_text, "rating": deal.rating, "at": deal.review_at}, ensure_ascii=False
+        )
         previous_review = self.db.decrypt(old_review) if old_review else None
+        old_review_data = json.loads(previous_review) if previous_review else {}
         review_changed = deal.rating is not None and (
             old is None
             or old["rating"] != deal.rating
-            or (deal.review_text is not None and previous_review != review_value)
+            or (deal.review_text is not None and old_review_data.get("text") != deal.review_text)
         )
         if deal.review_text is not None and previous_review != review_value:
             self.db.set("order_review:" + deal.id, self.db.encrypt(review_value))
@@ -271,6 +284,9 @@ class Engine:
             self.db.execute(
                 "UPDATE jobs SET state='cancelled' WHERE order_id=? AND state='pending'", (deal.id,)
             )
+        from .order_progress import record
+
+        record(self.db, self.order(deal.id))
         return self.order(deal.id)
 
     def untouched_order(self, row):
@@ -703,6 +719,9 @@ class Engine:
             self.schedule(order_id, "mark_sent", now())
 
     async def flush(self, send_telegram):
+        from .media import Media
+
+        media = Media(self.db)
         for order in self.db.all(
             "SELECT o.id FROM orders o JOIN outbox b ON b.order_id=o.id "
             "WHERE o.stage='sending' AND b.state='sent' AND b.purpose='delivery'"
@@ -717,11 +736,15 @@ class Engine:
                 history = await self.market.messages(row["target"], row["created_at"] - 2)
             except ServiceError:
                 continue
-            found = next((m for m in history if m.user_id == self.market.user_id and m.text == text), None)
+            found = next(
+                (m for m in history if m.user_id == self.market.user_id and media.matches(row, m, text)), None
+            )
             if found:
                 self.db.execute(
                     "UPDATE outbox SET state='sent',remote_id=? WHERE id=?", (found.id, row["id"])
                 )
+                if row["purpose"] == "external_confirmation":
+                    self.db.set("outbox_ack:" + str(row["id"]), now())
                 if row["purpose"].startswith("bonus:"):
                     Loyalty(self).sent(row["purpose"])
                 if row["purpose"] == "delivery":
@@ -780,7 +803,7 @@ class Engine:
                 if row["purpose"].startswith("bonus:"):
                     Loyalty(self).expose(row)
                 remote_id = (
-                    await self.market.send_message(row["target"], text)
+                    await media.send(self.market, row, text)
                     if row["channel"] == "playerok"
                     else await send_telegram(row["target"], text, row["order_id"], row["purpose"])
                 )
@@ -801,6 +824,8 @@ class Engine:
             self.db.execute(
                 "UPDATE outbox SET state='sent',remote_id=? WHERE id=?", (str(remote_id), row["id"])
             )
+            if row["purpose"] == "external_confirmation":
+                self.db.set("outbox_ack:" + str(row["id"]), now())
             if row["purpose"].startswith("bonus:"):
                 Loyalty(self).sent(row["purpose"])
             if row["purpose"] == "manual_reply":

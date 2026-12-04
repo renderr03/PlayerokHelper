@@ -52,6 +52,11 @@ VIEW_PATTERN = re.compile(
 
 
 def view_route(action):
+    if re.fullmatch(
+        r"(?:reviews:(?:home|refresh|rating:(?:all|low|text)|days:(?:7|30|90)|(?:page|products):\d+|product:(?:all|\d+))|orderhistory:\d+)",
+        action,
+    ):
+        return action
     if action == "v6:home":
         return "menu:home"
     if action == "templates":
@@ -60,6 +65,10 @@ def view_route(action):
 
 
 def parent_route(route):
+    if route.startswith("reviews:"):
+        return "reviews:home" if route != "reviews:home" else "menu:profile"
+    if route.startswith("orderhistory:"):
+        return "orders:0"
     if route in {"auto:messages", "auto:replies", "auto:schedule", "promotion", "alerts:home", "scopes"}:
         return "menu:auto"
     if route.startswith("auto:event:"):

@@ -6,6 +6,7 @@ from datetime import datetime
 
 from .engine import Engine
 from .loyalty import Loyalty
+from .media import Media
 from .models import Message, ServiceError, now
 from .platform_events import LABELS, display_text, event_name
 from .scenarios import execute as run_scenario
@@ -29,6 +30,7 @@ class Conversations:
         self.ignore_messages()
 
     def cache_message(self, message):
+        Media(self.db).incoming(message)
         sender = "seller" if message.user_id == self.engine.market.user_id else "buyer"
         needs = (
             sender == "buyer"
@@ -119,6 +121,7 @@ class Conversations:
                         "buyer_id": message.user_id,
                         "buyer_name": message.user_name,
                         "text": text[:1200],
+                        "message_id": message.id,
                     },
                     ensure_ascii=False,
                 ),
@@ -127,6 +130,21 @@ class Conversations:
             )
             self.done(message)
             return
+        if message.images:
+            self.db.notify(
+                json.dumps(
+                    {
+                        "chat_id": message.chat_id,
+                        "buyer_id": message.user_id,
+                        "buyer_name": message.user_name,
+                        "text": text[:1200],
+                        "message_id": message.id,
+                    },
+                    ensure_ascii=False,
+                ),
+                "incoming:" + message.id,
+                purpose="card:message",
+            )
         external_reply = await self.engine.external.message(message)
         if external_reply is not None:
             self.reply(message, external_reply, "external")
@@ -143,6 +161,7 @@ class Conversations:
                     "buyer_id": message.user_id,
                     "buyer_name": message.user_name,
                     "text": text[:1200],
+                    "message_id": message.id,
                 },
                 ensure_ascii=False,
             ),

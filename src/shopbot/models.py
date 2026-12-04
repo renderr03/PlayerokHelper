@@ -49,6 +49,8 @@ class Deal:
     review_text: str | None = None
     item_identity: dict | None = None
     snapshot_item_id: str = ""
+    buyer_inputs: tuple[str, ...] = ()
+    review_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,7 @@ class Message:
     auto_response: bool = False
     event: str = ""
     deal_id: str = ""
+    images: tuple[dict, ...] = ()
 
 
 class ServiceError(Exception):

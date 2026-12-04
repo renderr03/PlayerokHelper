@@ -1,0 +1,5 @@
+mutation uploadChatImageIntoTemporaryStore($file: Upload!, $input: UploadTemporaryAttachmentInput!) {
+  uploadChatImageIntoTemporaryStore(file: $file, input: $input) {
+    id url chatId clientAttachmentId expiresAt
+  }
+}
