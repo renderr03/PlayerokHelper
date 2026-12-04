@@ -243,6 +243,12 @@ class Cards:
         if len(parts) != 3 or not parts[2].isdigit():
             return None
         action, rid = parts[1:]
+        if action == "provider":
+            return (
+                "x:provider:" + rid
+                if self.db.one("SELECT id FROM providers WHERE id=?", (int(rid),))
+                else None
+            )
         if action in {"reply", "quick", "chat"}:
             if not self.db.one("SELECT id FROM chats WHERE rowid=?", (int(rid),)):
                 return None

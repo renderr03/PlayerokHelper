@@ -6,10 +6,11 @@ import json
 import re
 import uuid
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 
 import httpx
 
-from .models import ServiceError, timestamp
+from .models import ServiceError, now, timestamp
 
 PRESETS = {
     "split": ("split", "https://api.split.tg", "Split"),
@@ -76,7 +77,20 @@ class ProviderClient:
                 method, path if self.kind == "split" else self.url, **kwargs
             ) as response:
                 if response.status_code != 200:
-                    raise ServiceError("provider_http_" + str(response.status_code), ambiguous=paid)
+                    delay = 0
+                    if response.status_code == 429 and not paid:
+                        raw = response.headers.get("Retry-After", "60")
+                        try:
+                            delay = int(raw)
+                        except ValueError:
+                            try:
+                                delay = int(parsedate_to_datetime(raw).timestamp() - now())
+                            except (ValueError, TypeError, OverflowError):
+                                delay = 60
+                        delay = max(1, min(3600, delay))
+                    raise ServiceError(
+                        "provider_http_" + str(response.status_code), ambiguous=paid, retry_after=delay
+                    )
                 chunks = []
                 size = 0
                 async for chunk in response.aiter_bytes():
@@ -84,6 +98,8 @@ class ProviderClient:
                     if size > 4_000_000:
                         raise ServiceError("provider_response_too_large", ambiguous=paid)
                     chunks.append(chunk)
+        except httpx.TimeoutException:
+            raise ServiceError("provider_timeout", ambiguous=paid) from None
         except httpx.HTTPError:
             raise ServiceError("provider_network", ambiguous=paid) from None
         try:

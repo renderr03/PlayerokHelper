@@ -89,6 +89,9 @@ class ExternalUI:
     async def provider_card(self, message, pid, notice=None):
         provider = self.engine.external.provider(pid)
         settings = self.engine.external.settings(provider)
+        from .provider_health import ProviderHealth, reason_text
+
+        health = ProviderHealth(self.engine).get(provider)
         balances = self.db.get("provider_balance:" + str(pid), {})
         keys = [
             ("🔄 Обновить баланс и каталог", f"x:check:{pid}"),
@@ -124,13 +127,26 @@ class ExternalUI:
             provider["title"]
             + "\n"
             + (
-                "⚡ Подключён · выдача автоматическая"
+                "🔄 Восстанавливаем связь с API"
+                if health.get("ok") is False
+                else "⚡ Подключён · выдача автоматическая"
                 if self.engine.external.enabled(provider)
                 else "🔌 Ожидается подключение"
             )
             + (
                 "\n⏸ Новые закупки приостановлены. Обновите подключение и откройте незавершённые заказы."
                 if provider["enabled"] and not self.engine.external.enabled(provider)
+                else ""
+            )
+            + (
+                (
+                    "\nПоследняя проверка: "
+                    + ("каталог — " if health.get("stage") == "catalog" else "баланс — ")
+                    + reason_text(health["reason"])
+                    + "\nПовтор: "
+                    + self.engine.expiry(health.get("retry_at"))
+                )
+                if health.get("ok") is False
                 else ""
             )
             + "\nБаланс: "
@@ -322,7 +338,7 @@ class ExternalUI:
                     + (f". Поддерживаемых услуг: {len(catalog)}." if catalog else ".")
                 )
             except (ServiceError, TimeoutError, KeyError, TypeError, ValueError, ArithmeticError):
-                notice = "⚠️ Данные не обновлены. Откройте кабинет поставщика: ключ должен быть активен. Можно повторить загрузку позже."
+                notice = "🔄 Данные не обновлены. Бот повторит подключение автоматически."
             await self.provider_card(message, pid, notice=notice)
         elif action == "toggle":
             # Old buttons refresh the connection; no second launch switch.

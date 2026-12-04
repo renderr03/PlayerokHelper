@@ -276,7 +276,10 @@ def require_update_space(directory, db_path):
 
 def diagnostics(db, directory):
     # Nothing is copied from .env, SQLite files, raw exceptions, chats or journals.
+    from .provider_health import diagnostics as provider_diagnostics
+
     payload = {
+        "provider_connections": provider_diagnostics(db),
         "version": __version__,
         "python": platform.python_version(),
         "system": platform.system(),

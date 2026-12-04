@@ -1867,6 +1867,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     if order_id
                     else keyboard([("Открыть магазин", "menu:home")])
                 )
+                if purpose.startswith("provider_health:") and purpose.split(":")[1].isdigit():
+                    markup = keyboard([("🔌 Открыть подключение", "card:provider:" + purpose.split(":")[1])])
                 if purpose == "legacy_recovery":
                     markup = keyboard([("🛠 Открыть восстановление", "connect:visibility:recover")])
                     pending = self.db.get("visibility_test_pending") or {}

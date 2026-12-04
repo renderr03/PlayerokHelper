@@ -10,7 +10,7 @@ class Alerts:
     def __init__(self, engine):
         self.engine, self.db = engine, engine.db
 
-    def observe(self, key, bad, problem, recovered, *, failures=1, successes=1):
+    def observe(self, key, bad, problem, recovered, *, failures=1, successes=1, purpose="message"):
         if not self.db.get("alerts_enabled") or bad is None:
             return
         with self.db.transaction():
@@ -29,6 +29,7 @@ class Alerts:
                 self.db.notify(
                     transition,
                     f"alert:{key}:{state['generation']}:{int(state['active'])}",
+                    purpose=purpose,
                 )
             self.db.set("alert:" + key, state)
 

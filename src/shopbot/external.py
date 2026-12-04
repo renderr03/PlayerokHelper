@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .alerts import Alerts
 from .models import ServiceError, now
+from .provider_health import ProviderHealth
 from .providers import PRESETS, ProviderClient, amount
 from .purchase_limits import apply as apply_purchase_limits
 from .purchase_limits import automatic as automatic_limits
@@ -77,6 +78,8 @@ def save_provider(db, preset, token):
                 "INSERT INTO providers(preset,title,token) VALUES (?,?,?)",
                 (preset, PRESETS[preset][2], db.encrypt(token)),
             )
+        updated = db.one("SELECT id FROM providers WHERE preset=?", (preset,))
+        db.set("provider_retry:" + str(updated["id"]), 0)
         db.audit("provider_credentials_changed", preset)
 
 
@@ -84,8 +87,12 @@ class External(RecipientFlow):
     def __init__(self, engine):
         self.engine, self.db = engine, engine.db
         self.locks = {}
+        self.check_locks = {}
         self.api_slots = asyncio.Semaphore(4)
         self.transport = None
+        self.db.execute(
+            "UPDATE outbox SET state='cancelled' WHERE channel='telegram' AND state='pending' AND dedup GLOB 'admin:*:provider-offline:*'"
+        )
 
     @asynccontextmanager
     async def client(self, provider):
@@ -180,16 +187,42 @@ class External(RecipientFlow):
         return provider["enabled"] and provider["checked_revision"] == provider["revision"] and not held
 
     async def check(self, provider_id):
+        async with self.check_locks.setdefault(provider_id, asyncio.Lock()):
+            return await self._check(provider_id)
+
+    async def _check(self, provider_id):
         provider = self.provider(provider_id)
-        if self.db.get("provider_retry:" + str(provider_id), 0) > now():
-            raise ServiceError("provider_check_cooldown")
+        health = ProviderHealth(self.engine).get(provider)
+        remaining = (
+            max(self.db.get("provider_retry:" + str(provider_id), 0), health.get("retry_at", 0)) - now()
+        )
+        if remaining > 0:
+            raise ServiceError("provider_check_cooldown", retry_after=max(1, int(remaining) + 1))
+        stage = "balance"
         try:
-            async with self.client(provider) as client:
-                balances = await client.balance()
-                catalog = await client.services() if client.kind == "smm" else []
-        except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
-            self.db.set("provider_retry:" + str(provider_id), now() + 60)
-            raise ServiceError("provider_check_failed") from None
+            async with asyncio.timeout(45):
+                async with self.client(provider) as client:
+                    balances = await client.balance()
+                    stage = "catalog" if client.kind == "smm" else "balance"
+                    catalog = await client.services() if client.kind == "smm" else []
+        except (ServiceError, TimeoutError, KeyError, ValueError, TypeError, ArithmeticError) as exc:
+            if self.provider(provider_id)["revision"] != provider["revision"]:
+                raise ServiceError("provider_settings_changed") from None
+            reason = (
+                "provider_timeout"
+                if isinstance(exc, TimeoutError)
+                else exc.code
+                if isinstance(exc, ServiceError)
+                else "provider_invalid_" + ("catalog" if stage == "catalog" else "balance")
+            )
+            health = ProviderHealth(self.engine).observe(
+                provider, True, reason, stage, getattr(exc, "retry_after", 0)
+            )
+            raise ServiceError(
+                "provider_check_failed", retry_after=max(1, int(health["retry_at"] - now()) + 1)
+            ) from None
+        if self.provider(provider_id)["revision"] != provider["revision"]:
+            raise ServiceError("provider_settings_changed")
         with self.db.transaction():
             self.db.execute(
                 "UPDATE providers SET enabled=1,checked_at=?,checked_revision=? WHERE id=? AND revision=?",
@@ -197,6 +230,7 @@ class External(RecipientFlow):
             )
             self.db.set("provider_balance:" + str(provider_id), {k: str(v) for k, v in balances.items()})
             self.db.set("provider_catalog:" + str(provider_id), catalog)
+        ProviderHealth(self.engine).observe(provider, False, stage=stage)
         self.balance_alerts(provider, balances)
         return balances, catalog
 
@@ -695,14 +729,14 @@ class External(RecipientFlow):
                     )
         for row in self.db.all("SELECT order_id FROM provider_orders WHERE state='ready' LIMIT 40"):
             await self.engine.process(row["order_id"])
-        for provider in self.db.all("SELECT * FROM providers WHERE coalesce(checked_at,0)<?", (now() - 300,)):
+        for provider in self.db.all("SELECT * FROM providers"):
+            if not ProviderHealth(self.engine).due(provider):
+                continue
             try:
                 await self.check(provider["id"])
             except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
-                self.db.notify(
-                    "🔌 Поставщик временно недоступен. Откройте подключение: " + provider["title"],
-                    f"provider-offline:{provider['id']}:{int(now() // 3600)}",
-                )
+                # check() records actual failures and owns incident notifications.
+                continue
 
     def recover(self):
         self.db.execute("UPDATE provider_actions SET state='uncertain' WHERE state='sending'")
