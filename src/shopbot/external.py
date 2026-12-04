@@ -206,7 +206,7 @@ class External(RecipientFlow):
             Alerts(self.engine).observe(
                 f"provider-balance:{provider['id']}:{unit}",
                 balance <= threshold,
-                f"Мало средств у {provider['title']}: {balance} {unit}, порог {threshold}.",
+                f"💰 Мало средств у {provider['title']}: {balance} {unit}.",
                 f"Баланс {provider['title']} пополнен: {balance} {unit}.",
             )
 

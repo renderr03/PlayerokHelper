@@ -132,7 +132,6 @@ async def product_card(ui, message, item_id, section=None):
     else:
         lines += ["", "ID товара: " + item_id]
         keys = [
-            ("💰 Порог маржи", f"s:margin:{rid}"),
             ("💰 Рассчитать цену", f"v6:price:{rid}"),
             ("📋 Сохранить шаблон", f"v6:tplsave:{rid}"),
         ]

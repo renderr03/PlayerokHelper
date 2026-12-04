@@ -52,6 +52,19 @@ class ExternalUI:
             prompt, reply_markup=buttons(choices + [("‹ Назад", "ui:back"), ("✖ Отменить", "ui:cancel")])
         )
 
+    async def finish_external_setup(self, message, state, wizard):
+        wizard.setdefault("instruction", "")
+        wizard.setdefault("domains", [])
+        wizard["token"] = uuid.uuid4().hex[:12]
+        await state.set_state(None)
+        await state.update_data(external_wizard=wizard)
+        return await message.answer(
+            f"📦 {wizard['title']}\n\nКоличество: {wizard['quantity']}\nПоставщик: {self.engine.external.provider(wizard['provider_id'])['title']}",
+            reply_markup=buttons(
+                [("✅ Сохранить товар", "x:save:" + wizard["token"]), ("✖️ Отмена", "ui:cancel")]
+            ),
+        )
+
     async def external_home(self, message, mode):
         kind = "split" if mode == "stars" else "smm"
         rows = self.db.all("SELECT * FROM providers ORDER BY id")
@@ -85,8 +98,6 @@ class ExternalUI:
             ),
             ("Автовозврат: " + ("вкл" if settings["auto_refund"] else "выкл"), f"x:flag:{pid}:auto_refund"),
             ("Уведомления: " + ("вкл" if settings["notify"] else "выкл"), f"x:flag:{pid}:notify"),
-            ("Курс для учёта в рублях", f"x:rate:{pid}"),
-            ("Порог низкого баланса", f"x:low:{pid}"),
         ]
         if provider["preset"] != "split":
             keys.append(("Каталог услуг", f"x:services:{pid}:0"))
@@ -333,18 +344,23 @@ class ExternalUI:
             self.db.execute("UPDATE providers SET settings=? WHERE id=?", (encoded(settings), pid))
             await self.provider_card(message, pid)
         elif action in {"rate", "low"}:
-            await self.external_prompt(
-                message,
-                state,
-                action,
-                "Введите валюту и значение через пробел, например TON 250 или USD 90. "
-                + (
-                    "Курс: рублей за единицу, действует 24 часа."
-                    if action == "rate"
-                    else "Порог предупреждения в валюте баланса."
-                ),
-                provider_id=int(parts[2]),
-            )
+            return await self.provider_card(message, int(parts[2]))
+        elif action == "platform":
+            from .simple_setup import PLATFORMS
+
+            context = await state.get_data()
+            wizard = context.get("external_wizard") or {}
+            if wizard.get("mode") == "smm" and wizard.get("quantity") and parts[2] == "other":
+                return await self.external_prompt(
+                    message,
+                    state,
+                    "new_domains",
+                    "Пришлите домен сайта для этой услуги, например example.com.",
+                )
+            if wizard.get("mode") != "smm" or not wizard.get("quantity") or parts[2] not in PLATFORMS:
+                raise ValueError("Начните добавление товара заново")
+            wizard["domains"] = PLATFORMS[parts[2]][1]
+            return await self.finish_external_setup(message, state, wizard)
         elif action == "catalog":
             await self.catalog(message, state, module=parts[2], role="lot", page=0)
         elif action == "new":
@@ -399,12 +415,7 @@ class ExternalUI:
                 max_native="1",
             )
             await state.update_data(external_wizard=wizard)
-            await self.external_prompt(
-                message,
-                state,
-                "new_instruction",
-                "Инструкция покупателю до 1000 символов; '-' — без инструкции.",
-            )
+            return await self.finish_external_setup(message, state, wizard)
         elif action == "save":
             context = await state.get_data()
             wizard = context.get("external_wizard") or {}
@@ -704,8 +715,23 @@ class ExternalUI:
                     raise ValueError("Сначала проверьте баланс поставщика")
                 wizard.update(currency=next(iter(balances)), max_native="1", max_cost=1)
                 await state.update_data(external_wizard=wizard)
-                return await self.external_prompt(
-                    message, state, "new_domains", "Разрешённые домены через запятую: например t.me, vk.com."
+                from .simple_setup import PLATFORMS, service_domains
+
+                domains = service_domains(service)
+                if domains:
+                    wizard["domains"] = domains
+                    return await self.finish_external_setup(message, state, wizard)
+                await state.update_data(edit="x:new_domains")
+                return await message.answer(
+                    "🌐 Для какой площадки услуга?",
+                    reply_markup=buttons(
+                        [(name, "x:platform:" + key) for key, (name, _, _) in PLATFORMS.items()]
+                        + [
+                            ("🌐 Другой сайт", "x:platform:other"),
+                            ("‹ Назад", "ui:back"),
+                            ("✖️ Отмена", "ui:cancel"),
+                        ]
+                    ),
                 )
             if key in {"new_native", "new_rub"}:
                 wizard.update(max_native="1", max_cost=1)
@@ -721,9 +747,7 @@ class ExternalUI:
             if key == "new_domains":
                 wizard["domains"] = self.external_domains(text)
                 await state.update_data(external_wizard=wizard)
-                return await self.external_prompt(
-                    message, state, "new_instruction", "Инструкция до 1000 символов; '-' — без инструкции."
-                )
+                return await self.finish_external_setup(message, state, wizard)
             if key == "new_instruction":
                 if len(text) > 1000:
                     raise ValueError("Инструкция до 1000 символов")

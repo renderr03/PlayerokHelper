@@ -759,14 +759,7 @@ class SellerUI:
         elif action == "margin":
             row = self.db.one("SELECT * FROM bindings WHERE rowid=?", (int(parts[2]),))
             if row:
-                await self.seller_prompt(
-                    message,
-                    state,
-                    "margin",
-                    "Порог ожидаемой маржи в рублях. '-' — выключить уведомления. "
-                    "Расходы на продвижение учитываются отдельно. Цены и закупки не изменяются.",
-                    margin_item=row["item_id"],
-                )
+                return await self.lot(message, row["item_id"])
         elif action == "diagnostics":
             directory = self.updates.directory or self.data_dir
             await message.answer_document(

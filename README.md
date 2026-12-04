@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/Версия-0.7.0-39CDA4" alt="Версия 0.7.0"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.1"><img src="https://img.shields.io/badge/Версия-0.7.1-39CDA4" alt="Версия 0.7.1"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -32,6 +32,10 @@
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
+
+## 0.7.1: постоянное соединение и короче настройка
+
+Поддержка соединения Playerok работает в отдельной задаче с переподключением и ping/pong. Бот показывает подтверждённый онлайн только по данным площадки. Из добавления товара убраны обязательная инструкция и оставшиеся ручные пороги; SMM-площадка определяется по услуге или выбирается кнопкой. [Отчёт](docs/releases/v0.7.1.md) · [Что найдено для создания объявлений из Telegram](docs/PLAYEROK_LISTINGS_RESEARCH.md).
 
 ## 0.7.0: фотографии, живые заказы и отзывы
 

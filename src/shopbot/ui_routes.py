@@ -5,6 +5,7 @@ import re
 VIEWS = {
     "menu:home",
     "menu:auto",
+    "presence:home",
     "menu:plugins",
     "menu:analytics",
     "menu:account",
@@ -65,6 +66,8 @@ def view_route(action):
 
 
 def parent_route(route):
+    if route == "presence:home":
+        return "menu:auto"
     if route.startswith("reviews:"):
         return "reviews:home" if route != "reviews:home" else "menu:profile"
     if route.startswith("orderhistory:"):

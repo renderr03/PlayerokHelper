@@ -13,6 +13,7 @@ from .models import now
 
 DEFAULTS = {
     "paused": False,
+    "presence_enabled": True,
     "fee_percent": None,
     "paid_enabled": False,
     "action_limit": 0,

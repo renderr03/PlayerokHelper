@@ -26,6 +26,7 @@ from .maintenance import prune_updates
 from .media import Media
 from .models import ServiceError, now
 from .playerok import Playerok
+from .presence import Presence
 from .presentation import Cards
 from .rates import Rates
 from .rentals import Rentals
@@ -34,6 +35,7 @@ from .updater_worker import write
 from .updates import Updates, read_json
 
 TASK_LABELS = {
+    "presence": "Связь Playerok",
     "reviews": "Обновление отзывов",
     "rates": "Курс валют",
     "orders": "Новые заказы",
@@ -86,6 +88,7 @@ class Runtime:
     def __init__(self, config, db, engine, ui):
         self.config, self.db, self.engine, self.ui = config, db, engine, ui
         self.conversations = Conversations(engine)
+        self.presence = Presence(db)
         self.listings = Listings(engine)
         self.analytics = Analytics(db)
         self.updates = Updates(db, getattr(config, "project_dir", None))
@@ -202,6 +205,9 @@ class Runtime:
     async def jobs_cycle(self):
         await self.engine.run_jobs()
 
+    async def presence_cycle(self):
+        await self.presence.step(self.engine.market)
+
     async def reviews_cycle(self):
         request = self.db.get("reviews_pending") or {}
         ids = request.get("ids", [])
@@ -295,6 +301,7 @@ class Runtime:
 
     async def loop(self):
         jobs = [
+            ("presence", self.presence_cycle, 10),
             ("rates", self.rates_cycle, 1800),
             ("reviews", self.reviews_cycle, 5),
             ("connections", self.connections, 60),
@@ -315,6 +322,7 @@ class Runtime:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await self.presence.close()
 
 
 async def serve(config: Config):

@@ -190,8 +190,8 @@ async def test_complete_vingboost_ui_creation_and_enabling_delivery_never_hides_
     await send("Просмотры канала")
     await send(callback=f"x:choose:{pid}")
     await send(callback=f"x:service:{pid}:77")
-    for value in ("500", "t.me", "-"):
-        await send(value)
+    await send("500")
+    await send(callback="x:platform:telegram")
     save = next(c for c in callbacks(session.calls[-1]) if c and c.startswith("x:save:"))
     await send(callback=save)
     assert not ui.db.one("SELECT paused FROM bindings WHERE item_id=?", (ITEM,))["paused"]

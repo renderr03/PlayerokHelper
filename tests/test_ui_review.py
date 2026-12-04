@@ -120,7 +120,6 @@ async def test_wallet_currency_switch_keeps_both_balances_and_controls_without_r
         ("s:loyalty-threshold", "5", "s:loyalty-threshold"),
         ("s:bonus-instruction", "Подарок", "s:bonus-instruction"),
         ("s:quick:edit", "Приветствие | Здравствуйте!", "s:quick:edit"),
-        ("s:margin:1", "50", "product:details:1"),
     ],
 )
 async def test_seller_setting_returns_to_its_card_instead_of_saved_dead_end(panel, action, text, expected):

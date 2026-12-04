@@ -298,12 +298,38 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         rows.append(("🏠 Главное меню", "menu:home"))
         await message.answer("\n".join(lines), reply_markup=keyboard(rows))
 
+    async def presence_menu(self, message):
+        enabled = self.db.get("presence_enabled", True)
+        saved = self.db.get("playerok_presence") or {}
+        fresh = now() - saved.get("at", 0) <= 90
+        online = saved.get("online") is True and now() - saved.get("checked_at", 0) <= 120
+        status = (
+            "⚪ Выключен"
+            if not enabled
+            else "🟢 Playerok подтвердил онлайн"
+            if online and fresh
+            else "🌐 Соединение поддерживается"
+            if saved.get("state") == "connected" and fresh
+            else "🔄 Подключаемся к Playerok"
+        )
+        await message.answer(
+            "🟢 Постоянный онлайн\n\n"
+            + status
+            + "\n\nБот поддерживает соединение с Playerok и восстанавливает его после обрыва. Сервер и бот должны работать, а сессия аккаунта — оставаться действительной.",
+            reply_markup=keyboard(
+                [
+                    ("⏸ Выключить" if enabled else "▶️ Включить", "presence:toggle"),
+                    ("🔄 Обновить", "presence:home"),
+                    ("‹ Автонастройки", "menu:auto"),
+                ]
+            ),
+        )
+
     async def alerts_menu(self, message):
         await message.answer(
             "🚨 Ранние предупреждения (для всего магазина)\n"
             f"Состояние: {'включены' if self.db.get('alerts_enabled') else 'выключены'}\n"
-            f"Остаток склада ≤ {self.db.get('stock_low')}\n"
-            f"Баланс примерно на ≤ {self.db.get('rental_low')} аренд каждого лота KOSell\n"
+            "📦 Остатки товаров и баланс поставщиков\n"
             "Оценки используют общий баланс и не суммируются. Для продлений оценка не строится.\n"
             "Проверка раз в минуту. Сбой подключения: три неудачи подряд; восстановление: два успеха.\n"
             "При появлении проблемы и восстановлении приходит по одному уведомлению. "
@@ -311,8 +337,6 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             reply_markup=keyboard(
                 [
                     ("Выключить" if self.db.get("alerts_enabled") else "Включить", "alerts:toggle"),
-                    ("✏ Порог склада", "alerts:edit:stock_low"),
-                    ("✏ Порог аренд", "alerts:edit:rental_low"),
                     ("‹ Назад", "menu:auto"),
                 ]
             ),
@@ -484,6 +508,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 panel.persist()
         if data == "reply_view":
             return await self.view_photo_preview(message, state)
+        if not data.startswith("binding_save:"):
+            await state.update_data(binding_nonce=None)
         if not data.startswith("reply_send:"):
             await self.clear_photo_preview(state, message.chat.id)
             await state.update_data(reply_images=[], reply_image_updates=[])
@@ -532,6 +558,16 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         if data != "connect:visibility:run" and not data.startswith("connect:visibility:run:"):
             await state.set_state(None)
         try:
+            if data.startswith("binding_save:"):
+                context = await state.get_data()
+                if context.get("binding_nonce") != data.split(":")[1]:
+                    return await message.answer("Предпросмотр уже закрыт. Откройте добавление товара заново.")
+                await state.update_data(binding_nonce=None, step=6)
+                return await self.binding_input(message.model_copy(update={"text": "-"}).as_(self.bot), state)
+            if data in {"presence:home", "presence:toggle"}:
+                if data == "presence:toggle":
+                    self.db.set("presence_enabled", not self.db.get("presence_enabled", True))
+                return await self.presence_menu(message)
             if data.startswith("reviews:") and view_route(data):
                 return await self.reviews(message, data, state)
             if data.startswith("orderhistory:") and view_route(data):
@@ -599,12 +635,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 self.db.set("alerts_enabled", not self.db.get("alerts_enabled"))
                 return await self.alerts_menu(message)
             if data.startswith("alerts:edit:"):
-                key = data.rsplit(":", 1)[1]
-                if key not in {"stock_low", "rental_low"}:
-                    return
-                await state.set_state(Form.value)
-                await state.update_data(edit=key)
-                return await message.answer("Введите целый порог от 0 до 10000.")
+                return await self.alerts_menu(message)
             if data.startswith("preview:lot:"):
                 return await self.preview_menu(message, data.split(":", 2)[2])
             if data.startswith("preview:extend:"):
@@ -1112,6 +1143,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             reply_markup=keyboard(
                 [
                     ("💬 Сообщения покупателям", "auto:messages"),
+                    ("🟢 Постоянный онлайн", "presence:home"),
                     ("🤖 Автоответчик", "auto:replies"),
                     ("🕒 Режим работы", "auto:schedule"),
                     ("🚀 Продвижение лотов", "promotion"),
@@ -1253,6 +1285,25 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         await state.update_data(step=0, binding={}, binding_mode=mode)
         await self.shop_lots(message, state, refresh=True)
 
+    async def binding_preview(self, message, state, binding):
+        token = uuid.uuid4().hex[:12]
+        await state.set_state(Form.binding)
+        await state.update_data(step=6, binding=binding, binding_nonce=token)
+        text = f"📦 {binding['title']}\n\n"
+        if binding.get("hours") and binding["module"] != "stock":
+            text += f"🕒 Срок: {binding['hours']} ч.\n"
+        text += "Сохраните товар. Инструкцию можно добавить позже в его карточке."
+        return await message.answer(
+            text,
+            reply_markup=keyboard(
+                [
+                    ("✅ Сохранить товар", "binding_save:" + token),
+                    ("‹ Назад", "ui:back"),
+                    ("✖️ Отмена", "ui:cancel"),
+                ]
+            ),
+        )
+
     async def binding_input(self, message, state):
         data = await state.get_data()
         step, b = data["step"], data["binding"]
@@ -1294,8 +1345,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     prompt = "Длительность аренды / продления в часах."
                 elif b["module"] == "stock":
                     b.update(product_id=None, hours=1, max_cost=0)
-                    next_step = 6
-                    prompt = "Инструкция покупателю (до 1000 символов), либо - без инструкции."
+                    return await self.binding_preview(message, state, b)
                 else:
                     prompt = "Выберите игру KOSell кнопкой из каталога. Если каталог временно недоступен, можно ввести её ID."
             elif step == 3:
@@ -1308,13 +1358,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 b["hours"] = int(text)
                 if not 1 <= b["hours"] <= 8760:
                     raise ValueError()
-                if b.get("fulfillment"):
-                    next_step = 6
-                    prompt = "Инструкция покупателю (до 1000 символов), либо - без инструкции."
-                else:
-                    b["max_cost"] = 1
-                    next_step = 6
-                    prompt = "Инструкция покупателю (до 1000 символов), либо - без инструкции."
+                b["max_cost"] = 0 if b.get("fulfillment") else 1
+                return await self.binding_preview(message, state, b)
             elif step == 5:
                 b["max_cost"] = rub(text.replace(",", "."))
                 if b["max_cost"] < 0 or (b["module"] != "stock" and b["max_cost"] == 0):

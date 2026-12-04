@@ -40,11 +40,13 @@ def record(engine, binding, item, quotes):
         result = {"at": now(), "known": False}
     engine.db.set("margin:" + binding["item_id"], result)
     threshold = binding.get("margin_min")
+    if threshold is None:
+        threshold = 0
     if threshold is not None and result["known"]:
         Alerts(engine).observe(
             "margin:" + binding["item_id"],
             result["margin"] < threshold,
-            f"💰 Низкая ожидаемая маржа лота {binding['item_id']}: {money(result['margin'])}, порог {money(threshold)}. "
+            f"📉 Ожидаемый доход товара {binding['title']}: {money(result['margin'])}. "
             "Расходы на продвижение учитываются отдельно; цены и закупки не изменены.",
-            f"✅ Ожидаемая маржа лота {binding['item_id']} снова выше порога.",
+            f"✅ Ожидаемая маржа лота {binding['item_id']} восстановилась.",
         )

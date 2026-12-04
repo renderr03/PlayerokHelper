@@ -216,7 +216,7 @@ async def test_alert_settings_validation_cancel_and_toggle(panel):
     await send("-1")
     assert ui.db.get("stock_low") == 3
     await send("7")
-    assert ui.db.get("stock_low") == 7
+    assert ui.db.get("stock_low") == 3  # old threshold buttons no longer open an editor
     await send(callback="alerts:edit:rental_low")
     await send("/cancel")
     await send("5")
@@ -335,7 +335,7 @@ async def test_button_cancel_validation_and_wizard_back(panel):
     await send(callback="s:bindtype:stock")
     assert "Название лота" in session.calls[-1].text
     await send("First title")
-    assert "Инструкция покупателю" in session.calls[-1].text
+    assert "Сохраните товар" in session.calls[-1].text
     await send(callback="ui:back")
     assert "Название лота" in session.calls[-1].text
     await send("Corrected title")
