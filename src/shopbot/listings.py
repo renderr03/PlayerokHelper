@@ -226,19 +226,27 @@ class Listings:
         day = datetime.now(self.engine.tz).date().isoformat()
         with self.db.transaction():
             if cost:
+                action_limit = self.db.get("action_limit")
+                daily_budget = self.db.get("daily_budget")
                 spent = self.db.one(
                     "SELECT coalesce(sum(amount),0) n FROM expenses "
                     "WHERE day=? AND kind!='bonus' AND state IN ('reserved','paid')",
                     (day,),
                 )["n"]
-                if (
-                    not self.db.get("paid_enabled")
-                    or cost > self.db.get("action_limit")
-                    or spent + cost > self.db.get("daily_budget")
-                ):
+                reason = None
+                if not self.db.get("paid_enabled"):
+                    reason = "Платные действия отключены."
+                elif cost > action_limit:
+                    reason = f"Превышен лимит одной операции ({money(action_limit)})."
+                elif spent + cost > daily_budget:
+                    reason = f"Остаток суточного бюджета: {money(max(0, daily_budget - spent))}."
+                if reason:
+                    action = "поднятие" if kind == "bump" else "повторное выставление"
+                    title = " ".join((binding["title"] or "").split())[:120] or item_id
                     self.db.notify(
-                        f"Пропущено {kind} лота {item_id}: {money(cost)}, проверьте лимиты.",
+                        f"🚀 Пропущено {action} лота\n\nЛот: {title}\nСтоимость: {money(cost)}\n{reason}",
                         f"budget:{day}:{item_id}:{kind}",
+                        purpose="listing_budget",
                     )
                     return
             self.db.execute(

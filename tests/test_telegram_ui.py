@@ -14,7 +14,9 @@ from aiogram.methods import (
     SendMessage,
 )
 from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
+from conftest import binding
 
+from shopbot.listings import Listings
 from shopbot.telegram_ui import TelegramUI, dispatcher
 
 
@@ -124,6 +126,39 @@ async def test_admin_menu_and_auth_gate(panel):
     assert not any("Подписка" in label for label in labels)
     await send(callback="feature:greeting", user=999)
     assert ui.db.feature("greeting") is False
+
+
+@pytest.mark.parametrize(
+    ("enabled", "limit", "budget", "kind", "reason"),
+    [
+        (False, 2000, 3000, "bump", "Платные действия отключены."),
+        (True, 1000, 3000, "publish", "Превышен лимит одной операции (10.00 ₽)."),
+        (True, 2000, 500, "bump", "Остаток суточного бюджета: 5.00 ₽."),
+    ],
+)
+async def test_skipped_promotion_notification_opens_its_settings(panel, enabled, limit, budget, kind, reason):
+    ui, session, send = panel
+    db, market = ui.db, ui.engine.market
+    binding(db, title="Мой товар <тест>")
+    db.set("admins", [42])
+    db.set("paid_enabled", enabled)
+    db.set("action_limit", limit)
+    db.set("daily_budget", budget)
+    market.tier_price = 13
+    await Listings(ui.engine).action(db.one("SELECT * FROM bindings"), await market.item("item1"), kind)
+
+    notice = db.one("SELECT * FROM outbox")
+    remote = await ui.send_admin("42", db.decrypt(notice["ciphertext"]), purpose=notice["purpose"])
+    response = session.calls[-1]
+    assert ("поднятие" if kind == "bump" else "повторное выставление") in response.text
+    assert "Мой товар &lt;тест&gt;" in response.text
+    assert "13.00 ₽" in response.text and reason in response.text
+    assert callbacks(response) == {"promotion"}
+    assert not market.actions and not db.all("SELECT * FROM expenses")
+
+    db.execute("UPDATE outbox SET remote_id=? WHERE id=?", (remote, notice["id"]))
+    await send(callback="promotion", source=session.messages[int(remote)])
+    assert {"edit:action_limit", "edit:daily_budget"} <= callbacks(session.calls[-1])
 
 
 async def test_binding_wizard_stock_upload_and_report(panel):
