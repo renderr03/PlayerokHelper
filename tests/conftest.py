@@ -57,6 +57,7 @@ class FakeMarket:
 
     async def mark_sent(self, order_id):
         self.deals[order_id] = replace(self.deals[order_id], status="SENT")
+        return "SENT"
 
     async def refund(self, order_id):
         self.deals[order_id] = replace(self.deals[order_id], status="ROLLED_BACK")

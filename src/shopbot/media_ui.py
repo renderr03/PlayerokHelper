@@ -95,6 +95,7 @@ class MediaUI:
         ):
             return await message.answer("Предпросмотр устарел. Подготовьте ответ заново.")
         with self.db.transaction():
+            self.db.execute("INSERT OR IGNORE INTO chats(id) VALUES (?)", (context["chat_id"],))
             dedup = "operator_reply:" + nonce
             self.db.enqueue(
                 "playerok", context["chat_id"], context.get("reply_text", ""), dedup, purpose="manual_reply"
@@ -110,24 +111,35 @@ class MediaUI:
                 )
         await self.clear_photo_preview(state, message.chat.id)
         await state.clear()
-        return await message.answer(
-            "✉️ Ответ поставлен в очередь.",
-            reply_markup=markup(
-                [
-                    [
-                        (
-                            "💬 Вернуться в чат",
-                            "s:chat:"
-                            + str(
-                                self.db.one("SELECT rowid rid FROM chats WHERE id=?", (context["chat_id"],))[
-                                    "rid"
-                                ]
-                            ),
-                        )
-                    ]
-                ]
-            ),
+        await self.engine.send_manual_reply(row["id"])
+        return await self.reply_status(message, row["id"])
+
+    async def reply_status(self, message, outbox_id):
+        row = self.db.one(
+            "SELECT b.state,c.rowid rid FROM outbox b JOIN chats c ON c.id=b.target "
+            "WHERE b.id=? AND b.channel='playerok' AND b.purpose='manual_reply'",
+            (outbox_id,),
         )
+        if not row:
+            return await message.answer("Ответ больше не доступен.")
+        status = row["state"]
+        text = {
+            "sent": "✅ Ответ отправлен покупателю.",
+            "sending": "⏳ Отправляем ответ в Playerok.",
+            "pending": (
+                "⏳ Playerok пока не принял ответ. Бот повторит отправку."
+                if self.db.get("live_enabled")
+                else "🔌 Нет связи с Playerok. Бот отправит ответ после восстановления подключения."
+            ),
+            "uncertain": "🔄 Playerok не подтвердил отправку. Бот сверяет историю переписки.",
+            "failed": "⚠️ Playerok отклонил отправку. Откройте переписку, чтобы подготовить новый ответ.",
+            "cancelled": "✖️ Отправка отменена.",
+        }[status]
+        keys = []
+        if status in {"sending", "pending", "uncertain"}:
+            keys.append([("🔄 Проверить отправку", f"reply_status:{outbox_id}")])
+        keys.append([("‹ В чат", "s:chat:" + str(row["rid"]))])
+        return await message.answer(text, reply_markup=markup(keys))
 
     async def incoming_photos(self, target, payload):
         message_id = payload.get("message_id")

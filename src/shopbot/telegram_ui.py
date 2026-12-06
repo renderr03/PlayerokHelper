@@ -509,6 +509,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 panel.persist()
         if data == "reply_view":
             return await self.view_photo_preview(message, state)
+        if not data.startswith("sent_yes:"):
+            await state.update_data(mark_sent_offer=None)
         if not data.startswith("binding_save:"):
             await state.update_data(binding_nonce=None)
         if not data.startswith("reply_send:"):
@@ -869,6 +871,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 )
             if data.startswith("reply_send:"):
                 return await self.queue_reply(message, state, data.split(":", 1)[1])
+            if data.startswith("reply_status:"):
+                return await self.reply_status(message, int(data.split(":", 1)[1]))
             if data.startswith("resume:"):
                 order = self.engine.order(data[7:])
                 if order:
@@ -919,27 +923,53 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     self.engine.accept(await self.engine.fetch_deal(order_id))
                 return await self.order_card(message, order_id)
             if data.startswith("sent:"):
-                row = self.engine.order(data[5:])
-                if not row or row["stage"] != "delivered" or row["problem"]:
-                    return await message.answer("Сначала нужна подтверждённая выдача без открытой проблемы.")
-                if row["market_status"] != "PAID":
-                    return await message.answer("Откройте заказ, чтобы увидеть его текущий статус.")
-                job_id = row["id"] + ":mark_sent"
+                oid = data[5:]
+                if not self.engine.can_mark_sent(self.engine.order(oid)):
+                    return await self.order_card(message, oid)
+                nonce = uuid.uuid4().hex[:12]
+                await state.update_data(
+                    mark_sent_offer={"order": oid, "nonce": nonce, "expires": now() + 300}
+                )
+                return await message.answer(
+                    "✅ Отметить заказ выполненным?\n\n"
+                    "Подтвердите, что товар уже передан. Playerok предложит покупателю подтвердить получение.",
+                    reply_markup=keyboard(
+                        [("✅ Товар передан", "sent_yes:" + nonce), ("‹ Заказ", "order:" + oid)]
+                    ),
+                )
+            if data.startswith("sent_yes:"):
+                offer = (await state.get_data()).get("mark_sent_offer")
+                await state.update_data(mark_sent_offer=None)
+                if not offer or offer["nonce"] != data[9:] or offer["expires"] <= now():
+                    return await message.answer("Откройте карточку заказа и подтвердите выполнение заново.")
+                oid = offer["order"]
+                if not self.engine.can_mark_sent(self.engine.order(oid)):
+                    return await self.order_card(message, oid)
+                if self.db.get("refund_pending:" + oid):
+                    return await message.answer(
+                        "По заказу ожидается результат возврата.",
+                        reply_markup=keyboard([("‹ Заказ", "order:" + oid)]),
+                    )
+                job_id = oid + ":mark_sent"
                 with self.db.transaction():
-                    self.engine.schedule(row["id"], "mark_sent", now())
+                    self.engine.schedule(oid, "mark_sent", now())
                     self.db.execute(
                         "UPDATE jobs SET state='pending',due_at=? WHERE id=? AND state IN ('failed','cancelled')",
                         (now(), job_id),
                     )
-                    self.db.set("manual_mark:" + row["id"], True)
-                    job = self.db.one("SELECT state FROM jobs WHERE id=?", (job_id,))
+                    self.db.set("manual_mark:" + oid, True)
+                await self.engine.run_mark_sent(job_id)
+                job = self.db.one("SELECT state FROM jobs WHERE id=?", (job_id,))
+                if job["state"] in {"done", "cancelled"}:
+                    return await self.order_card(message, oid)
                 return await message.answer(
                     {
-                        "pending": "Отметка выполнения поставлена в очередь.",
-                        "executing": "Отметка отправляется в Playerok.",
-                        "done": "Отметка выполнения уже отправлена.",
-                        "uncertain": "Бот сверяет результат предыдущей отметки с Playerok.",
-                    }[job["state"]]
+                        "pending": "⏳ Отметка ещё не отправлена. Бот повторит попытку.",
+                        "executing": "⏳ Отправляем отметку в Playerok.",
+                        "failed": "⚠️ Playerok отклонил отметку выполнения. Откройте заказ для повтора.",
+                        "uncertain": "🔄 Бот сверяет результат отметки с Playerok.",
+                    }[job["state"]],
+                    reply_markup=keyboard([("‹ Заказ", "order:" + oid)]),
                 )
             if data.startswith("retry:"):
                 row = self.engine.order(data[6:])
@@ -1701,8 +1731,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         ):
             rid = self.db.one("SELECT rowid rid FROM orders WHERE id=?", (order_id,))["rid"]
             rows.append(("Внешний заказ и сверка", f"x:order:{rid}"))
-        if row["stage"] == "delivered" and row["market_status"] == "PAID" and not row["problem"]:
-            rows.append(("✅ Отметить выполнение", "sent:" + order_id))
+        if self.engine.can_mark_sent(row):
+            rows.append(("✅ Отметить выполненным", "sent:" + order_id))
         if row["market_status"] in {"PAID", "SENT"}:
             rows.append(("↩ Возврат", "refund:" + order_id))
         if row["stage"] == "failed" and (
@@ -1746,6 +1776,12 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             "extending": "Продление аренды",
             "extension_ready": "Готов к продлению",
         }.get(row["stage"], row["stage"])
+        if (
+            self.db.get("manual_mark:" + order_id)
+            and row["market_status"] in {"SENT", "CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
+            and row["stage"] != "delivered"
+        ):
+            stage = "Отмечена вручную"
         text = (
             card.text
             + f"\n\n<b>Статус:</b> {safe_html(market_status)}\n<b>Выдача:</b> {safe_html(stage)}\n<b>Закупка:</b> {card_price(row['cost'])}"

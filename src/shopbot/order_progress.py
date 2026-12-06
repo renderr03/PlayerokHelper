@@ -44,7 +44,7 @@ def label(value):
         return MARKET[market]
     if problem:
         return "⏸ По заказу открыт спор"
-    if stage in {"failed", "review", "cancelled", "ignored"}:
+    if stage in {"failed", "review", "cancelled"} or (stage == "ignored" and market != "SENT"):
         return stage_label(stage)
     if market == "SENT":
         return MARKET[market]

@@ -104,7 +104,16 @@ def styled_keyboard(markup):
             if button.style is not None:
                 continue
             action = button.callback_data or ""
-            if action.startswith(("updates:install:", "connect:visibility:run:", "reply_send:", "sent:")):
+            if action.startswith(
+                (
+                    "updates:install:",
+                    "connect:visibility:run:",
+                    "reply_send:",
+                    "sent:",
+                    "sent_yes:",
+                    "card:sent:",
+                )
+            ):
                 button.style = "success"
             elif action == "ui:cancel" or action.startswith(("refund:", "refund_yes:", "card:refund:")):
                 button.style = "danger"

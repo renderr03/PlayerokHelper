@@ -323,6 +323,10 @@ async def test_photo_album_draft_preview_cleanup_and_double_send(panel, monkeypa
 
     ui, session, send = panel
     ui.db.execute("INSERT INTO chats(id) VALUES ('photos')")
+    upload = AsyncMock(side_effect=["image1", "image2"])
+    outgoing = AsyncMock(return_value="message-id")
+    monkeypatch.setattr(ui.engine.market, "upload_image", upload, raising=False)
+    monkeypatch.setattr(ui.engine.market, "send_message", outgoing)
     monkeypatch.setattr(
         ui.bot,
         "get_file",
@@ -345,7 +349,9 @@ async def test_photo_album_draft_preview_cleanup_and_double_send(panel, monkeypa
     assert "Фотографий: 2 / 10" in session.calls[-1].text
     nonce = context["reply_nonce"]
     await send(callback="reply_send:" + nonce)
+    assert "Ответ отправлен покупателю" in session.calls[-1].text
     await send(callback="reply_send:" + nonce)
+    outgoing.assert_awaited_once_with("photos", "Скриншоты для покупателя", images=["image1", "image2"])
     rows = ui.db.all("SELECT * FROM outbox WHERE purpose='manual_reply'")
     assert len(rows) == 1
     assert len(Media(ui.db).outbound(rows[0]["id"])) == 2

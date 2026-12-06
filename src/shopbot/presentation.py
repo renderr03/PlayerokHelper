@@ -88,8 +88,8 @@ class Cards:
     def order_keys(self, order):
         rid = str(order["rid"])
         actions = []
-        if order["stage"] == "delivered" and not order["problem"] and order["market_status"] == "PAID":
-            actions.append(("✅ Подтвердить", "card:sent:" + rid))
+        if self.engine.can_mark_sent(order):
+            actions.append(("✅ Отметить выполненным", "card:sent:" + rid))
         if order["market_status"] in {"PAID", "SENT"}:
             actions.append(("↩️ Возврат", "card:refund:" + rid))
         result = [actions] if actions else []

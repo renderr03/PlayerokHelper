@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -100,6 +101,15 @@ class Engine:
     async def fetch_deal(self, order_id, *, fresh=False):
         read = getattr(self.market, "fresh_deal", self.market.deal) if fresh else self.market.deal
         return await resolve_binding(self, await read(order_id))
+
+    @staticmethod
+    def can_mark_sent(order):
+        return bool(
+            order
+            and order["market_status"] == "PAID"
+            and not order["problem"]
+            and order["stage"] in {"ignored", "historical", "delivered"}
+        )
 
     async def debit_allowed(self, order_id):
         fresh = await self.fetch_deal(order_id, fresh=True)
@@ -261,6 +271,7 @@ class Engine:
                 and not historical
                 and deal.status == "PAID"
                 and not deal.problem
+                and not self.db.get("manual_mark:" + deal.id)
                 and self.untouched_order(old)
             ):
                 self.db.execute("UPDATE orders SET item_id=? WHERE id=?", (deal.item_id, deal.id))
@@ -762,6 +773,15 @@ class Engine:
         await self.flush_channel("playerok", send_telegram)
         await self.flush_channel("telegram", send_telegram)
 
+    async def send_manual_reply(self, outbox_id):
+        if self.db.get("live_enabled"):
+            row = self.db.one(
+                "SELECT * FROM outbox WHERE id=? AND channel='playerok' AND purpose='manual_reply'",
+                (outbox_id,),
+            )
+            if row:
+                await self.send_outbox(row)
+
     async def flush_channel(self, channel, send_telegram):
         from .media import Media
 
@@ -782,7 +802,19 @@ class Engine:
                 except ServiceError:
                     continue
                 found = next(
-                    (m for m in history if m.user_id == self.market.user_id and media.matches(row, m, text)),
+                    (
+                        m
+                        for m in history
+                        if m.user_id == self.market.user_id
+                        and media.matches(row, m, text)
+                        and not (
+                            row["purpose"] == "manual_reply"
+                            and self.db.one(
+                                "SELECT id FROM outbox WHERE channel='playerok' AND target=? AND remote_id=? AND id!=?",
+                                (row["target"], m.id, row["id"]),
+                            )
+                        )
+                    ),
                     None,
                 )
                 if found:
@@ -795,9 +827,12 @@ class Engine:
                         Loyalty(self).sent(row["purpose"])
                     if row["purpose"] == "delivery":
                         await self.finish_delivery(row["order_id"])
+                    if row["purpose"] == "manual_reply":
+                        self.record_manual_reply(row, found.id, found.created_at)
         for row in self.db.all(
-            "SELECT * FROM outbox WHERE channel=? AND state='pending' AND not_before<=? ORDER BY id LIMIT 40",
-            (channel, now()),
+            "SELECT * FROM outbox WHERE channel=? AND state='pending' AND not_before<=? "
+            "AND (? OR purpose='manual_reply') ORDER BY id LIMIT 40",
+            (channel, now(), channel != "playerok" or not self.db.get("paused")),
         ):
             if channel == "telegram" and not self.db.is_admin(row["target"]):
                 self.cancel_send(row)
@@ -808,7 +843,9 @@ class Engine:
             if row["channel"] == "playerok":
                 if row["purpose"].startswith("bonus:") and not Loyalty(self).validate_send(row):
                     continue
-                if self.db.get("paused") or not self.db.get("live_enabled", False):
+                if not self.db.get("live_enabled", False) or (
+                    self.db.get("paused") and row["purpose"] != "manual_reply"
+                ):
                     continue
                 if row["order_id"]:
                     order = self.order(row["order_id"])
@@ -879,59 +916,147 @@ class Engine:
             if row["expires_at"] is not None and row["expires_at"] <= now():
                 self.cancel_send(row)
                 continue
-            if channel == "playerok" and (self.db.get("paused") or not self.db.get("live_enabled")):
+            if channel == "playerok" and (
+                not self.db.get("live_enabled")
+                or (self.db.get("paused") and row["purpose"] != "manual_reply")
+            ):
                 continue
-            changed = self.db.execute(
-                "UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=? AND state='pending'",
-                (row["id"],),
-            ).rowcount
-            if not changed:
-                continue
-            try:
-                text = self.db.decrypt(row["ciphertext"])
-                if row["purpose"].startswith("bonus:"):
-                    Loyalty(self).expose(row)
-                remote_id = (
-                    await media.send(self.market, row, text)
-                    if row["channel"] == "playerok"
-                    else await send_telegram(row["target"], text, row["order_id"], row["purpose"])
-                )
-            except ServiceError as exc:
-                state = "uncertain" if exc.ambiguous else "failed"
-                if exc.retry_after:
-                    state = "pending"
-                self.db.execute(
-                    "UPDATE outbox SET state=?,error=?,not_before=? WHERE id=?",
-                    (state, exc.code, now() + exc.retry_after, row["id"]),
-                )
-                if row["channel"] == "playerok":
-                    self.db.notify(
-                        f"✉️ Ответ о доставке не получен\n\nЧат: {row['target']}\nОткройте переписку перед повторной отправкой.",
-                        f"send_error:{row['id']}",
-                    )
-                continue
-            self.db.execute(
-                "UPDATE outbox SET state='sent',remote_id=? WHERE id=?", (str(remote_id), row["id"])
-            )
-            if row["purpose"] == "external_confirmation":
-                self.db.set("outbox_ack:" + str(row["id"]), now())
+            await self.send_outbox(row, send_telegram=send_telegram)
+
+    async def send_outbox(self, row, *, send_telegram=None):
+        from .media import Media
+
+        changed = self.db.execute(
+            "UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=? AND state='pending' AND not_before<=?",
+            (row["id"], now()),
+        ).rowcount
+        if not changed:
+            return
+        try:
+            text = self.db.decrypt(row["ciphertext"])
             if row["purpose"].startswith("bonus:"):
-                Loyalty(self).sent(row["purpose"])
-            if row["purpose"] == "manual_reply":
-                self.db.execute("UPDATE chats SET last_seller_at=? WHERE id=?", (now(), row["target"]))
-            if row["purpose"] == "delivery":
-                await self.finish_delivery(row["order_id"])
+                Loyalty(self).expose(row)
+            remote_id = (
+                await Media(self.db).send(self.market, row, text)
+                if row["channel"] == "playerok"
+                else await send_telegram(row["target"], text, row["order_id"], row["purpose"])
+            )
+        except ServiceError as exc:
+            state = "uncertain" if exc.ambiguous else "failed"
+            if exc.retry_after and not exc.ambiguous:
+                state = "pending"
+            self.db.execute(
+                "UPDATE outbox SET state=?,error=?,not_before=? WHERE id=?",
+                (state, exc.code, now() + exc.retry_after, row["id"]),
+            )
+            if row["channel"] == "playerok":
+                self.db.notify(
+                    f"✉️ Ответ о доставке не получен\n\nЧат: {row['target']}\nОткройте переписку перед повторной отправкой.",
+                    f"send_error:{row['id']}",
+                )
+            return
+        self.db.execute(
+            "UPDATE outbox SET state='sent',remote_id=?,error=NULL WHERE id=?", (str(remote_id), row["id"])
+        )
+        if row["purpose"] == "external_confirmation":
+            self.db.set("outbox_ack:" + str(row["id"]), now())
+        if row["purpose"].startswith("bonus:"):
+            Loyalty(self).sent(row["purpose"])
+        if row["purpose"] == "manual_reply":
+            self.record_manual_reply(row, str(remote_id), now())
+        if row["purpose"] == "delivery":
+            await self.finish_delivery(row["order_id"])
+
+    def record_manual_reply(self, row, remote_id, sent_at):
+        self.db.execute(
+            "UPDATE chats SET last_seller_at=max(last_seller_at,?) WHERE id=?",
+            (sent_at, row["target"]),
+        )
+        self.db.execute(
+            "INSERT OR IGNORE INTO chat_messages(id,chat_id,sender,ciphertext,created_at,needs_reply) "
+            "VALUES (?,?,'seller',?,?,0)",
+            (remote_id, row["target"], row["ciphertext"], sent_at),
+        )
 
     def cancel_send(self, row):
         self.db.execute("UPDATE outbox SET state='cancelled' WHERE id=? AND state='pending'", (row["id"],))
 
+    async def run_mark_sent(self, job_id):
+        job = self.db.one("SELECT order_id FROM jobs WHERE id=? AND kind='mark_sent'", (job_id,))
+        if not job:
+            return
+        oid = job["order_id"]
+        async with self._locks.setdefault(oid, asyncio.Lock()):
+            job = self.db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+            manual = self.db.get("manual_mark:" + oid)
+            if (
+                job["state"] not in {"pending", "uncertain"}
+                or job["due_at"] > now()
+                or not self.db.get("live_enabled")
+                or (self.db.get("paused") and not manual)
+            ):
+                return
+            try:
+                fresh = await self.fetch_deal(oid, fresh=True)
+            except (ServiceError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+                self.db.execute(
+                    "UPDATE jobs SET due_at=? WHERE id=?",
+                    (now() + max(30, getattr(exc, "retry_after", 0)), job_id),
+                )
+                return
+            self.accept(fresh)
+            if fresh.status in {"SENT", *CONFIRMED}:
+                self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job_id,))
+                return
+            if job["state"] == "uncertain" and fresh.status != "ROLLED_BACK":
+                self.db.execute("UPDATE jobs SET due_at=? WHERE id=?", (now() + 60, job_id))
+                return
+            order = self.order(oid)
+            if (
+                fresh.status != "PAID"
+                or fresh.problem
+                or self.db.get("refund_pending:" + oid)
+                or (manual and not self.can_mark_sent(order))
+                or (not manual and not self.db.feature("auto_confirm", order["item_id"]))
+            ):
+                self.db.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job_id,))
+                if manual:
+                    self.db.set("manual_mark:" + oid, False)
+                return
+            if not self.db.get("live_enabled") or (self.db.get("paused") and not manual):
+                return
+            self.db.execute("UPDATE jobs SET state='executing' WHERE id=?", (job_id,))
+            try:
+                status = await self.market.mark_sent(oid)
+            except ServiceError as exc:
+                delay = exc.retry_after if not exc.ambiguous else 0
+                self.db.execute(
+                    "UPDATE jobs SET state=?,due_at=? WHERE id=?",
+                    (
+                        "pending" if delay else "uncertain" if exc.ambiguous else "failed",
+                        now() + delay,
+                        job_id,
+                    ),
+                )
+                if not delay:
+                    self.db.notify(f"Проверьте отметку выполнения заказа {oid}", f"mark:{oid}", oid)
+                return
+            self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job_id,))
+            if status in {"SENT", *CONFIRMED} and self.order(oid)["market_status"] == "PAID":
+                self.accept(replace(fresh, status=status))
+
     async def run_jobs(self):
-        if self.db.get("paused") or not self.db.get("live_enabled", False):
+        if not self.db.get("live_enabled", False):
             return
         for job in self.db.all(
             "SELECT * FROM jobs WHERE (state='pending' OR (kind='mark_sent' AND state='uncertain')) AND due_at<=?",
             (now(),),
         ):
+            if job["kind"] == "mark_sent":
+                await self.run_mark_sent(job["id"])
+                continue
+            if self.db.get("paused"):
+                continue
             order = self.order(job["order_id"])
             kind = job["kind"]
             try:
@@ -943,54 +1068,23 @@ class Engine:
                 )
                 continue
             self.accept(fresh)
-            if job["state"] == "uncertain" and fresh.status == "PAID" and not fresh.problem:
-                self.db.execute("UPDATE jobs SET due_at=? WHERE id=?", (now() + 60, job["id"]))
-                continue
             order = self.order(order["id"])
             cancel = fresh.problem or fresh.status == "ROLLED_BACK"
             if kind == "confirm_reminder":
                 cancel |= fresh.status in CONFIRMED or not order["delivered_at"]
             elif kind == "review_reminder":
                 cancel |= fresh.rating is not None or fresh.status not in CONFIRMED
-            enabled = self.db.feature("auto_confirm" if kind == "mark_sent" else kind, order["item_id"])
-            if kind == "mark_sent" and self.db.get("manual_mark:" + order["id"]):
-                enabled = True
-            if cancel or not enabled:
+            if cancel or not self.db.feature(kind, order["item_id"]):
                 self.db.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job["id"],))
                 continue
-            if kind == "mark_sent":
-                if fresh.status in {"SENT", *CONFIRMED}:
-                    self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job["id"],))
-                    continue
-                if fresh.status != "PAID" or self.db.get("paused") or not self.db.get("live_enabled"):
-                    continue
-                self.db.execute("UPDATE jobs SET state='executing' WHERE id=?", (job["id"],))
-                try:
-                    await self.market.mark_sent(order["id"])
-                except ServiceError as exc:
-                    if exc.retry_after and not exc.ambiguous:
-                        self.db.execute(
-                            "UPDATE jobs SET state='pending',due_at=? WHERE id=?",
-                            (now() + exc.retry_after, job["id"]),
-                        )
-                        continue
-                    self.db.execute(
-                        "UPDATE jobs SET state=?,due_at=? WHERE id=?",
-                        ("uncertain" if exc.ambiguous else "failed", now() + 60, job["id"]),
-                    )
-                    self.db.notify(
-                        f"Проверьте отметку выполнения заказа {order['id']}", f"mark:{order['id']}"
-                    )
-                    continue
-            else:
-                self.db.enqueue(
-                    "playerok",
-                    order["chat_id"],
-                    self.render(kind, order),
-                    f"job:{job['id']}",
-                    order_id=order["id"],
-                    purpose=kind,
-                )
+            self.db.enqueue(
+                "playerok",
+                order["chat_id"],
+                self.render(kind, order),
+                f"job:{job['id']}",
+                order_id=order["id"],
+                purpose=kind,
+            )
             self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job["id"],))
 
     async def sync_order(self, order_id, *, historical=False):

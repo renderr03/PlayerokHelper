@@ -444,14 +444,26 @@ class Playerok:
             },
             mutation=True,
         )
-        return data["createChatMessage"]["id"]
+        message = data.get("createChatMessage")
+        remote_id = message.get("id") if isinstance(message, dict) else None
+        if not isinstance(remote_id, str) or not remote_id:
+            raise ServiceError("playerok_invalid_response", ambiguous=True)
+        return remote_id
 
     async def mark_sent(self, deal_id: str):
-        await self.graphql(
+        data = await self.graphql(
             "updateDeal",
             {"input": {"id": deal_id, "status": "SENT"}, "showForbiddenImage": False},
             mutation=True,
         )
+        deal = data.get("updateDeal")
+        if (
+            not isinstance(deal, dict)
+            or deal.get("id") != deal_id
+            or deal.get("status") not in ("SENT", "CONFIRMED", "CONFIRMED_AUTOMATICALLY")
+        ):
+            raise ServiceError("playerok_invalid_response", ambiguous=True)
+        return deal["status"]
 
     async def refund(self, deal_id: str):
         await self.graphql(
