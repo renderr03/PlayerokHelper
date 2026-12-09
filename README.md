@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.8.1"><img src="https://img.shields.io/badge/Версия-0.8.1-39CDA4" alt="Версия 0.8.1"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.8.2"><img src="https://img.shields.io/badge/Версия-0.8.2-39CDA4" alt="Версия 0.8.2"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">

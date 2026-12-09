@@ -2153,7 +2153,11 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                         [[("📈 Аналитика", "card:analytics"), ("⚙️ Настройки отчёта", "card:reports")]]
                     ),
                 )
-            elif purpose.startswith("card:order:") and purpose != "card:order:review":
+            elif purpose.startswith("card:order:") and purpose not in {
+                "card:order:review",
+                "card:order:confirmed",
+                "card:order:refund",
+            }:
                 return await self.live_cards.send(target, order_id, purpose.rsplit(":", 1)[1])
             elif purpose == "card:message" or purpose.startswith("card:order:"):
                 if purpose == "card:message":

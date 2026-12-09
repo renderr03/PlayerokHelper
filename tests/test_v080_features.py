@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
+from aiogram.methods import SendMessage
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import binding, order
 from openpyxl import load_workbook
@@ -399,3 +400,15 @@ async def test_new_v080_telegram_screens(panel):
         assert msg.parse_mode == "HTML"
         assert "Откройте действие заново" not in msg.text
         assert callbacks(msg)
+
+
+async def test_order_confirmed_and_refund_send_new_push_messages(panel):
+    ui, session, _ = panel
+    deal = order(ui.engine, ui.engine.market)
+    initial_id = await ui.send_admin("42", "fallback", deal.id, "card:order:new")
+    confirmed_id = await ui.send_admin("42", "fallback", deal.id, "card:order:confirmed")
+    assert confirmed_id != initial_id
+    assert isinstance(session.calls[-1], SendMessage)
+    refund_id = await ui.send_admin("42", "fallback", deal.id, "card:order:refund")
+    assert refund_id not in {initial_id, confirmed_id}
+    assert isinstance(session.calls[-1], SendMessage)
