@@ -28,14 +28,28 @@ def needs_kosell(db):
     )
 
 
+def needs_littlefox(db):
+    return (
+        bool(db.get("littlefox_token"))
+        or db.get("setup_source") == "littlefox"
+        or bool(db.one("SELECT item_id FROM bindings WHERE fulfillment='littlefox' LIMIT 1"))
+    )
+
+
 def binding_fingerprint(binding):
     return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
 
 
-async def connection_snapshot(db, market, kosell, *, check_kosell=True):
+async def connection_snapshot(
+    db, market, kosell, *, check_kosell=True, littlefox=None, check_littlefox=False
+):
     result = {"issues": [], "services": {}, "at": now()}
 
-    for name, client, method in [("playerok", market, "profile"), ("kosell", kosell, "balance")]:
+    targets = [("playerok", market, "profile"), ("kosell", kosell, "balance")]
+    if check_littlefox and littlefox is not None:
+        targets.append(("littlefox", littlefox, "me"))
+
+    for name, client, method in targets:
         if name == "kosell" and not check_kosell:
             continue
         configured = getattr(client, "configured", True)
@@ -54,6 +68,16 @@ async def connection_snapshot(db, market, kosell, *, check_kosell=True):
                 if expected and expected != value["id"]:
                     raise ServiceError("playerok_account_changed")
                 result["profile"] = {k: value[k] for k in ("id", "username", "balance")}
+            elif name == "littlefox":
+                if int(value.get("balance_kopeks", -1)) < 0:
+                    raise ValueError()
+                result["littlefox_balance"] = {
+                    "balance_kopeks": int(value["balance_kopeks"]),
+                    "held_kopeks": int(value.get("held_kopeks") or 0),
+                    "balance": str(value.get("balance") or "0.00"),
+                    "held": str(value.get("held") or "0.00"),
+                    "username": str(value.get("username") or ""),
+                }
             else:
                 balance_text(value)
                 if rub(value["balance_rub"]) < 0:
@@ -79,12 +103,14 @@ def save_connections(db, snapshot):
         db.set("last_profile", now())
     if "kosell_balance" in snapshot:
         db.set("kosell_balance", snapshot["kosell_balance"])
+    if "littlefox_balance" in snapshot:
+        db.set("littlefox_balance", snapshot["littlefox_balance"])
     db.set("connection_snapshot", snapshot)
     services = snapshot["services"]
     market_ready = services.get("playerok", {}).get("ok") is True
     db.set("live_enabled", market_ready)
     labels = []
-    for name, label in (("playerok", "Playerok"), ("kosell", "KOSell")):
+    for name, label in (("playerok", "Playerok"), ("kosell", "KOSell"), ("littlefox", "LittleFox")):
         status = services.get(name)
         if status:
             labels.append(
@@ -114,6 +140,14 @@ def connected_service(db, name, value):
     snapshot["issues"] = []
     if name == "playerok":
         snapshot["profile"] = {k: value[k] for k in ("id", "username", "balance")}
+    elif name == "littlefox":
+        snapshot["littlefox_balance"] = {
+            "balance_kopeks": int(value["balance_kopeks"]),
+            "held_kopeks": int(value.get("held_kopeks") or 0),
+            "balance": str(value.get("balance") or "0.00"),
+            "held": str(value.get("held") or "0.00"),
+            "username": str(value.get("username") or ""),
+        }
     else:
         snapshot["kosell_balance"] = {k: value[k] for k in ("balance_rub", "balance_usd") if k in value}
     save_connections(db, snapshot)
@@ -161,7 +195,14 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
     if not 1 <= binding["hours"] <= 8760:
         result.issues.append("Некорректная длительность.")
     try:
-        snapshot = await connection_snapshot(db, market, kosell, check_kosell=binding["module"] != "stock")
+        snapshot = await connection_snapshot(
+            db,
+            market,
+            kosell,
+            check_kosell=binding["module"] != "stock",
+            littlefox=engine.littlefox,
+            check_littlefox=binding.get("fulfillment") == "littlefox",
+        )
         result.issues.extend(snapshot["issues"])
         if snapshot["services"]["playerok"]["ok"]:
             item = await market.item(item_id)
@@ -169,9 +210,32 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
                 result.issues.append("Лот не принадлежит подключённому магазину.")
             if item["status"] != "APPROVED":
                 result.issues.append("Лот не находится в активном статусе APPROVED.")
-            if binding["module"] in {"kosell", "extend"}:
+            if binding["module"] in {"kosell", "extend"} or binding.get("fulfillment") == "littlefox":
                 binding = await engine.purchase_binding(binding, rub(item.get("rawPrice", item["price"])))
-        if binding.get("fulfillment") in {"stars", "smm"}:
+        if binding.get("fulfillment") == "littlefox":
+            from .littlefox import total_kopeks
+
+            qty = max(1, int(binding.get("quantity") or 1))
+            payload = "[товар LittleFox — закупается при оплате заказа]"
+            if not binding["product_id"]:
+                result.issues.append("Выберите товар LittleFox.")
+            elif snapshot["services"].get("littlefox", {}).get("ok"):
+                product = await engine.littlefox.product(int(binding["product_id"]))
+                cost = total_kopeks(product, qty)
+                bal = snapshot["littlefox_balance"]["balance_kopeks"]
+                result.observations += [
+                    f"LittleFox: {product.get('name', binding['product_id'])} × {qty}",
+                    "Закупка: " + money(cost) + " · Баланс: " + money(bal),
+                ]
+                if not product.get("available") or (
+                    not product.get("stock_unlimited") and int(product.get("stock") or 0) < qty
+                ):
+                    result.issues.append("Товар LittleFox отсутствует или недостаточно остатка.")
+                if binding["max_cost"] > 0 and cost > binding["max_cost"]:
+                    result.issues.append("Стоимость у поставщика выше суммы продажи.")
+                if bal < cost:
+                    result.issues.append("Недостаточно средств на балансе LittleFox.")
+        elif binding.get("fulfillment") in {"stars", "smm"}:
             external = engine.external.binding(item_id)
             result.binding = engine.external.fingerprint(
                 external, engine.external.provider(external["provider_id"])

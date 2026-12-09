@@ -575,7 +575,8 @@ async def test_external_preview_is_read_only_and_report_contains_native_costs(ap
     await engine.external.tick()
     path = Analytics(db).export(tmp_path / "report.xlsx")
     book = load_workbook(path)
-    assert len(book.worksheets) == 10
+    assert len(book.worksheets) == 11
+    assert "P&L по лотам" in book.sheetnames
     headers = [c.value for c in book["Сделки"][1]]
     assert "Возврат поставщика (справочно)" in headers and "Курс, руб." in headers
     cells = [c.value for c in book["Сделки"][2]]

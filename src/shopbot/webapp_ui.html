@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PlayerokHelper — Панель магазина</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  --bg: var(--tg-theme-bg-color, #0f141c);
+  --surface: var(--tg-theme-secondary-bg-color, #171f2b);
+  --card: #1e2838;
+  --border: rgba(255,255,255,.08);
+  --text: var(--tg-theme-text-color, #e9eff7);
+  --muted: var(--tg-theme-hint-color, #8e9db3);
+  --accent: var(--tg-theme-button-color, #3b82f6);
+  --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --bad: #ef4444;
+  --radius: 14px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+  padding-bottom: 76px;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(15,20,28,.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(255,255,255,.08);
+}
+.badge.ok { background: rgba(34,197,94,.16); color: #4ade80; }
+.badge.warn { background: rgba(245,158,11,.16); color: #fbbf24; }
+.badge.bad { background: rgba(239,68,68,.16); color: #f87171; }
+.container { max-width: 980px; margin: 0 auto; padding: 14px; }
+.tabs {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+.tab-btn {
+  appearance: none; border: 0; background: transparent; color: var(--muted);
+  padding: 9px 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+}
+.tab-btn.active { color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.kpi-label { font-size: 12px; color: var(--muted); }
+.kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.btn {
+  appearance: none; border: 0; border-radius: 10px; padding: 8px 13px;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+  background: var(--accent); color: var(--accent-text);
+}
+.btn.ghost { background: rgba(255,255,255,.08); color: var(--text); }
+.btn.ok { background: rgba(34,197,94,.2); color: #4ade80; }
+.btn.bad { background: rgba(239,68,68,.2); color: #f87171; }
+.btn.sm { padding: 5px 10px; font-size: 12px; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill {
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+  border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.pill.active { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table-wrap { overflow-x: auto; }
+.list-item {
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  padding: 12px; margin-bottom: 8px;
+}
+input, textarea {
+  width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; padding: 9px 11px; font: inherit; font-size: 13px;
+}
+label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); font-size: 12px; }
+.chat-box { max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.msg { padding: 8px 11px; border-radius: 11px; max-width: 86%; font-size: 13px; }
+.msg.buyer { background: var(--card); align-self: flex-start; }
+.msg.seller { background: rgba(59,130,246,.22); align-self: flex-end; }
+.modal {
+  position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 50;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-card {
+  width: 100%; max-width: 460px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 16px;
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>⚡ PlayerokHelper</span>
+    <span id="hdrVersion" class="badge">v0.8.0</span>
+  </div>
+  <div class="row-between">
+    <span id="hdrStatus" class="badge ok">Работает</span>
+    <button id="pauseBtn" class="btn sm ghost" type="button">Пауза</button>
+  </div>
+</header>
+
+<main class="container">
+  <section id="view-overview"></section>
+  <section id="view-products" class="hidden"></section>
+  <section id="view-orders" class="hidden"></section>
+  <section id="view-chats" class="hidden"></section>
+  <section id="view-promo" class="hidden"></section>
+</main>
+
+<nav class="tabs">
+  <button class="tab-btn active" data-tab="overview" type="button"><span>📊</span><span>Обзор</span></button>
+  <button class="tab-btn" data-tab="products" type="button"><span>📦</span><span>Товары</span></button>
+  <button class="tab-btn" data-tab="orders" type="button"><span>🛍</span><span>Заказы</span></button>
+  <button class="tab-btn" data-tab="chats" type="button"><span>💬</span><span>Чаты</span></button>
+  <button class="tab-btn" data-tab="promo" type="button"><span>🚀</span><span>Продвиж.</span></button>
+</nav>
+
+<div id="stockModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="row-between" style="margin-bottom:10px">
+      <strong id="stockModalTitle">Загрузка склада</strong>
+      <button id="stockCloseBtn" class="btn sm ghost" type="button">✕</button>
+    </div>
+    <label for="stockCostInput">Себестоимость 1 шт. (руб., можно пусто)</label>
+    <input id="stockCostInput" type="number" step="0.01" min="0" placeholder="Например 240">
+    <label for="stockLinesInput" style="margin-top:10px">Позиции (каждая строка — отдельный товар)</label>
+    <textarea id="stockLinesInput" rows="6" placeholder="KEY-1111-2222&#10;KEY-3333-4444"></textarea>
+    <div class="row-between" style="margin-top:12px">
+      <span id="stockResult" class="muted"></span>
+      <button id="stockSubmitBtn" class="btn" type="button">Загрузить</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const state = { tab: "overview", days: 7, selectedChat: null, stockItemId: null, ordersProblemOnly: false };
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+  }
+  if (children) {
+    for (const ch of (Array.isArray(children) ? children : [children])) {
+      if (ch !== null && ch !== undefined) {
+        node.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+      }
+    }
+  }
+  return node;
+}
+
+function money(kopeks) {
+  if (kopeks === null || kopeks === undefined) return "—";
+  return (kopeks / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₽";
+}
+
+function fmtTime(ts) {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (tg && tg.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+  const res = await fetch(path, { ...options, headers });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  ["overview", "products", "orders", "chats", "promo"].forEach((t) => {
+    document.getElementById("view-" + t).classList.toggle("hidden", t !== tab);
+  });
+  renderCurrent();
+}
+
+document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+document.getElementById("pauseBtn").addEventListener("click", async () => {
+  const isPaused = document.getElementById("hdrStatus").textContent === "На паузе";
+  await api("/api/store/pause", { method: "POST", body: JSON.stringify({ paused: !isPaused }) });
+  renderOverview();
+});
+
+document.getElementById("stockCloseBtn").addEventListener("click", () => {
+  document.getElementById("stockModal").classList.add("hidden");
+});
+
+document.getElementById("stockSubmitBtn").addEventListener("click", async () => {
+  const lines = document.getElementById("stockLinesInput").value;
+  const costRub = document.getElementById("stockCostInput").value.trim();
+  const cost = costRub ? Math.round(parseFloat(costRub) * 100) : null;
+  const out = document.getElementById("stockResult");
+  try {
+    const res = await api("/api/products/" + encodeURIComponent(state.stockItemId) + "/stock", {
+      method: "POST",
+      body: JSON.stringify({ lines, cost }),
+    });
+    out.textContent = "Добавлено: " + res.added + " (свободно: " + res.free + ")";
+    document.getElementById("stockLinesInput").value = "";
+    renderProducts();
+  } catch (e) {
+    out.textContent = "Ошибка: " + e.message;
+  }
+});
+
+async function renderOverview() {
+  const box = document.getElementById("view-overview");
+  box.textContent = "Загрузка...";
+  try {
+    const d = await api("/api/overview?days=" + state.days);
+    document.getElementById("hdrVersion").textContent = "v" + d.version;
+    const st = document.getElementById("hdrStatus");
+    st.textContent = d.paused ? "На паузе" : "Работает";
+    st.className = "badge " + (d.paused ? "warn" : "ok");
+    document.getElementById("pauseBtn").textContent = d.paused ? "Возобновить" : "Пауза";
+
+    const s = d.summary;
+    const frag = document.createDocumentFragment();
+    const topBar = el("div", { class: "row-between", style: "margin-bottom:10px" }, [
+      el("strong", { text: "Сводка за " + d.days + " дн." }),
+      el("div", { class: "pills" }, [1, 7, 30].map((p) =>
+        el("button", {
+          class: "pill" + (state.days === p ? " active" : ""),
+          type: "button",
+          text: p + " дн.",
+          onclick: () => { state.days = p; renderOverview(); },
+        })
+      )),
+    ]);
+    frag.appendChild(topBar);
+
+    frag.appendChild(el("div", { class: "grid", style: "margin-bottom:12px" }, [
+      el("div", { class: "card" }, [el("div", { class: "kpi-label", text: "Выручка" }), el("div", { class: "kpi-val", text: money(s.gross) })]),
+      el("div", { class: "card" }, [el("div", { class: "kpi-label", text: "Чистая прибыль" }), el("div", { class: "kpi-val", text: money(s.profit) })]),
+      el("div", { class: "card" }, [el("div", { class: "kpi-label", text: "Закупки + Пром." }), el("div", { class: "kpi-val", text: money((s.cost || 0) + (s.promotion || 0)) })]),
+      el("div", { class: "card" }, [el("div", { class: "kpi-label", text: "Проблемы / Чаты" }), el("div", { class: "kpi-val", text: d.problems + " / " + d.pending_chats })]),
+    ]));
+
+    const svcBadges = Object.entries(d.services || {}).map(([name, info]) =>
+      el("span", {
+        class: "badge " + (info.ok ? "ok" : info.required ? "bad" : "warn"),
+        text: name.toUpperCase() + (info.ok ? ": OK" : ": нет"),
+      })
+    );
+    frag.appendChild(el("div", { class: "card" }, [
+      el("div", { class: "row-between" }, [
+        el("strong", { text: "Состояние подключений" }),
+        el("div", { class: "pills" }, svcBadges),
+      ]),
+    ]));
+
+    const rows = (d.pnl || []).map((r) => {
+      const mClass = r.margin_pct === null ? "warn" : r.margin_pct < d.margin_alert_percent ? "bad" : "ok";
+      return el("tr", null, [
+        el("td", { text: r.title }),
+        el("td", { class: "num", text: String(r.confirmed) }),
+        el("td", { class: "num", text: money(r.gross) }),
+        el("td", { class: "num", text: money(r.promotion) }),
+        el("td", { class: "num", text: money(r.net_profit) }),
+        el("td", { class: "num" }, el("span", { class: "badge " + mClass, text: r.margin_pct === null ? "—" : r.margin_pct + "%" })),
+      ]);
+    });
+    frag.appendChild(el("div", { class: "card" }, [
+      el("div", { class: "row-between", style: "margin-bottom:8px" }, [
+        el("strong", { text: "Честный P&L по лотам (после комиссии, закупки и продвижения)" }),
+      ]),
+      el("div", { class: "table-wrap" }, el("table", null, [
+        el("thead", null, el("tr", null, [
+          el("th", { text: "Лот" }),
+          el("th", { class: "num", text: "Подтв." }),
+          el("th", { class: "num", text: "Выручка" }),
+          el("th", { class: "num", text: "Пром." }),
+          el("th", { class: "num", text: "Прибыль" }),
+          el("th", { class: "num", text: "Маржа" }),
+        ])),
+        el("tbody", null, rows.length ? rows : [el("tr", null, el("td", { colspan: "6", class: "muted", text: "Нет данных за период" }))]),
+      ])),
+    ]));
+
+    box.textContent = "";
+    box.appendChild(frag);
+  } catch (e) {
+    box.textContent = "Ошибка загрузки: " + e.message;
+  }
+}
+
+async function renderProducts() {
+  const box = document.getElementById("view-products");
+  box.textContent = "Загрузка...";
+  try {
+    const d = await api("/api/products");
+    const frag = document.createDocumentFragment();
+    frag.appendChild(el("div", { class: "row-between", style: "margin-bottom:10px" }, [
+      el("strong", { text: "Лоты магазина (" + d.items.length + ")" }),
+    ]));
+    for (const item of d.items) {
+      const m = item.margin || {};
+      const mText = m.known
+        ? ("Маржа: " + money(m.margin) + " (" + m.margin_pct + "%)" + (m.recommended_price && m.recommended_price > m.price ? " · Рек: от " + money(m.recommended_price) : ""))
+        : "Маржа: расчёт при следующей проверке";
+      const stockInfo = item.free_stock !== null ? " · Свободно: " + item.free_stock + " шт." : "";
+      const actions = [
+        el("button", {
+          class: "btn sm " + (item.enabled ? "ok" : "bad"),
+          type: "button",
+          text: item.enabled ? "Активен" : "На паузе",
+          onclick: async () => {
+            await api("/api/products/" + encodeURIComponent(item.item_id), {
+              method: "POST", body: JSON.stringify({ enabled: !item.enabled }),
+            });
+            renderProducts();
+          },
+        }),
+        el("button", {
+          class: "btn sm ghost",
+          type: "button",
+          text: item.auto_bump ? "🚀 Автоподнятие: ВКЛ" : "🚀 Автоподнятие: ВЫКЛ",
+          onclick: async () => {
+            await api("/api/products/" + encodeURIComponent(item.item_id), {
+              method: "POST", body: JSON.stringify({ auto_bump: !item.auto_bump }),
+            });
+            renderProducts();
+          },
+        }),
+      ];
+      if (item.module === "stock") {
+        actions.push(el("button", {
+          class: "btn sm",
+          type: "button",
+          text: "+ Склад",
+          onclick: () => {
+            state.stockItemId = item.item_id;
+            document.getElementById("stockModalTitle").textContent = "Склад: " + item.title;
+            document.getElementById("stockResult").textContent = "";
+            document.getElementById("stockModal").classList.remove("hidden");
+          },
+        }));
+      }
+      frag.appendChild(el("div", { class: "list-item" }, [
+        el("div", { class: "row-between" }, [
+          el("div", null, [
+            el("strong", { text: item.title }),
+            el("div", { class: "muted", text: item.module + stockInfo + (item.hide_reason ? " · Скрыт: " + item.hide_reason : "") }),
+            el("div", { class: "muted", style: "margin-top:3px", text: mText }),
+          ]),
+          el("div", { class: "pills" }, actions),
+        ]),
+      ]));
+    }
+    box.textContent = "";
+    box.appendChild(frag);
+  } catch (e) {
+    box.textContent = "Ошибка: " + e.message;
+  }
+}
+
+async function renderOrders() {
+  const box = document.getElementById("view-orders");
+  box.textContent = "Загрузка...";
+  try {
+    const d = await api("/api/orders?limit=40&problem=" + (state.ordersProblemOnly ? "1" : "0"));
+    const frag = document.createDocumentFragment();
+    frag.appendChild(el("div", { class: "row-between", style: "margin-bottom:10px" }, [
+      el("strong", { text: "Последние заказы" }),
+      el("div", { class: "pills" }, [
+        el("button", {
+          class: "pill" + (!state.ordersProblemOnly ? " active" : ""),
+          type: "button",
+          text: "Все",
+          onclick: () => { state.ordersProblemOnly = false; renderOrders(); },
+        }),
+        el("button", {
+          class: "pill" + (state.ordersProblemOnly ? " active" : ""),
+          type: "button",
+          text: "Проблемные",
+          onclick: () => { state.ordersProblemOnly = true; renderOrders(); },
+        }),
+      ]),
+    ]));
+    for (const o of d.orders) {
+      const stBadge = o.problem ? "bad" : o.delivered_at ? "ok" : "warn";
+      frag.appendChild(el("div", { class: "list-item" }, [
+        el("div", { class: "row-between" }, [
+          el("strong", { text: o.title }),
+          el("span", { class: "badge " + stBadge, text: o.stage + " · " + o.market_status }),
+        ]),
+        el("div", {
+          class: "muted",
+          style: "margin-top:4px",
+          text: "#" + o.id + " · " + o.buyer_name + " · Цена " + money(o.price) + " · Закуп " + money(o.cost) + " · " + fmtTime(o.created_at),
+        }),
+      ]));
+    }
+    box.textContent = "";
+    box.appendChild(frag);
+  } catch (e) {
+    box.textContent = "Ошибка: " + e.message;
+  }
+}
+
+async function renderChats() {
+  const box = document.getElementById("view-chats");
+  box.textContent = "Загрузка...";
+  try {
+    const d = await api("/api/chats");
+    if (!state.selectedChat && d.chats.length) state.selectedChat = d.chats[0].id;
+    const frag = document.createDocumentFragment();
+    frag.appendChild(el("div", { class: "row-between", style: "margin-bottom:10px" }, [
+      el("strong", { text: "Диалоги с покупателями" }),
+    ]));
+    const pills = el("div", { class: "pills", style: "margin-bottom:10px" }, d.chats.map((c) =>
+      el("button", {
+        class: "pill" + (state.selectedChat === c.id ? " active" : ""),
+        type: "button",
+        text: c.buyer_name + (c.unread ? " (" + c.unread + ")" : ""),
+        onclick: () => { state.selectedChat = c.id; renderChats(); },
+      })
+    ));
+    frag.appendChild(pills);
+
+    if (state.selectedChat) {
+      const h = await api("/api/chats/" + encodeURIComponent(state.selectedChat));
+      const thread = el("div", { class: "chat-box" }, h.messages.map((m) =>
+        el("div", { class: "msg " + (m.sender === "seller" ? "seller" : "buyer") }, [
+          el("div", { text: m.text }),
+          el("div", { class: "muted", style: "font-size:10px;margin-top:3px", text: fmtTime(m.created_at) }),
+        ])
+      ));
+      const inp = el("input", { placeholder: "Написать ответ покупателю..." });
+      const sendBtn = el("button", {
+        class: "btn",
+        type: "button",
+        text: "Отправить",
+        onclick: async () => {
+          const text = inp.value.trim();
+          if (!text) return;
+          await api("/api/chats/" + encodeURIComponent(state.selectedChat) + "/reply", {
+            method: "POST", body: JSON.stringify({ text }),
+          });
+          inp.value = "";
+          renderChats();
+        },
+      });
+      frag.appendChild(el("div", { class: "card" }, [
+        el("strong", { text: "Чат: " + h.buyer_name }),
+        thread,
+        el("div", { class: "row-between" }, [
+          el("div", { style: "flex:1" }, inp),
+          sendBtn,
+        ]),
+      ]));
+    } else {
+      frag.appendChild(el("div", { class: "card muted", text: "Сохранённых диалогов пока нет." }));
+    }
+    box.textContent = "";
+    box.appendChild(frag);
+  } catch (e) {
+    box.textContent = "Ошибка: " + e.message;
+  }
+}
+
+async function renderPromo() {
+  const box = document.getElementById("view-promo");
+  box.textContent = "Загрузка...";
+  try {
+    const [p, sup] = await Promise.all([api("/api/promotion?days=7"), api("/api/suppliers")]);
+    const frag = document.createDocumentFragment();
+
+    const peakInpStart = el("input", { type: "number", min: "0", max: "23", value: String(p.promo_peak_start) });
+    const peakInpEnd = el("input", { type: "number", min: "0", max: "23", value: String(p.promo_peak_end) });
+    const budgetInp = el("input", { type: "number", min: "0", step: "1", value: String(Math.round(p.daily_budget / 100)) });
+
+    frag.appendChild(el("div", { class: "card" }, [
+      el("div", { class: "row-between", style: "margin-bottom:8px" }, [
+        el("strong", { text: "Умное продвижение" }),
+        el("span", { class: "badge " + (p.promo_peak_enabled ? "ok" : "warn"), text: p.promo_peak_enabled ? "Пиковые часы: ВКЛ" : "24/7" }),
+      ]),
+      el("div", { class: "muted", style: "margin-bottom:10px", text: "Потрачено сегодня: " + money(p.spent_today) + " из " + money(p.daily_budget) + " (остаток: " + money(p.remaining_today) + ")" }),
+      el("div", { class: "grid" }, [
+        el("div", null, [el("label", { text: "Суточный бюджет (руб.)" }), budgetInp]),
+        el("div", null, [el("label", { text: "Пик с часа (0-23)" }), peakInpStart]),
+        el("div", null, [el("label", { text: "Пик до часа (0-23)" }), peakInpEnd]),
+      ]),
+      el("div", { class: "pills", style: "margin-top:10px" }, [
+        el("button", {
+          class: "btn sm",
+          type: "button",
+          text: "Сохранить",
+          onclick: async () => {
+            await api("/api/promotion", {
+              method: "POST",
+              body: JSON.stringify({
+                daily_budget: Math.round(parseFloat(budgetInp.value || "0") * 100),
+                promo_peak_start: parseInt(peakInpStart.value, 10),
+                promo_peak_end: parseInt(peakInpEnd.value, 10),
+              }),
+            });
+            renderPromo();
+          },
+        }),
+        el("button", {
+          class: "btn sm ghost",
+          type: "button",
+          text: p.promo_peak_enabled ? "Отключить пиковые часы" : "Включить пиковые часы",
+          onclick: async () => {
+            await api("/api/promotion", {
+              method: "POST",
+              body: JSON.stringify({ promo_peak_enabled: !p.promo_peak_enabled }),
+            });
+            renderPromo();
+          },
+        }),
+      ]),
+    ]));
+
+    const roiRows = (p.roi.items || []).map((r) => el("tr", null, [
+      el("td", { text: r.title }),
+      el("td", { class: "num", text: String(r.bumps) }),
+      el("td", { class: "num", text: money(r.promo_spend) }),
+      el("td", { class: "num", text: money(r.net_profit) }),
+      el("td", { class: "num", text: r.roi_pct === null ? "—" : r.roi_pct + "%" }),
+    ]));
+    frag.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: "ROI продвижения за 7 дней (расход: " + money(p.roi.total_promo) + ", прибыль: " + money(p.roi.total_profit) + ")" }),
+      el("div", { class: "table-wrap", style: "margin-top:8px" }, el("table", null, [
+        el("thead", null, el("tr", null, [
+          el("th", { text: "Лот" }),
+          el("th", { class: "num", text: "Поднятий" }),
+          el("th", { class: "num", text: "Расход" }),
+          el("th", { class: "num", text: "Прибыль" }),
+          el("th", { class: "num", text: "ROI" }),
+        ])),
+        el("tbody", null, roiRows.length ? roiRows : [el("tr", null, el("td", { colspan: "5", class: "muted", text: "Расходов на продвижение пока не было" }))]),
+      ])),
+    ]));
+
+    const lf = sup.littlefox || {};
+    frag.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: "Поставщики и API" }),
+      el("div", { class: "list-item", style: "margin-top:8px" }, [
+        el("div", { class: "row-between" }, [
+          el("strong", { text: "🦊 LittleFox" }),
+          el("span", { class: "badge " + (lf.configured ? "ok" : "warn"), text: lf.configured ? "Подключён" : "Не настроен" }),
+        ]),
+        el("div", { class: "muted", text: "Лотов: " + (lf.lots || 0) + (lf.balance !== undefined && lf.balance !== null ? " · Баланс: " + lf.balance + " ₽ (резерв: " + (lf.held || "0.00") + " ₽)" : "") }),
+      ]),
+      ...(sup.providers || []).map((pr) => el("div", { class: "list-item" }, [
+        el("div", { class: "row-between" }, [
+          el("strong", { text: pr.title + " (" + pr.preset + ")" }),
+          el("span", { class: "badge " + (pr.enabled ? "ok" : "warn"), text: pr.enabled ? "Включён" : "Выключен" }),
+        ]),
+      ])),
+    ]));
+
+    box.textContent = "";
+    box.appendChild(frag);
+  } catch (e) {
+    box.textContent = "Ошибка: " + e.message;
+  }
+}
+
+function renderCurrent() {
+  if (state.tab === "overview") return renderOverview();
+  if (state.tab === "products") return renderProducts();
+  if (state.tab === "orders") return renderOrders();
+  if (state.tab === "chats") return renderChats();
+  if (state.tab === "promo") return renderPromo();
+}
+
+renderOverview();
+</script>
+</body>
+</html>

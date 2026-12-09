@@ -13,7 +13,7 @@ from aiogram.types import ErrorEvent
 from . import __version__
 from .alerts import Alerts
 from .analytics import Analytics
-from .checks import connection_snapshot, needs_kosell, save_connections
+from .checks import connection_snapshot, needs_kosell, needs_littlefox, save_connections
 from .config import Config
 from .connections import ManagedClient
 from .conversations import Conversations
@@ -21,6 +21,7 @@ from .db import Database
 from .engine import Engine
 from .kosell import KOSell
 from .listings import Listings
+from .littlefox import LittleFox
 from .loyalty import Loyalty
 from .maintenance import prune_updates
 from .media import Media
@@ -33,6 +34,7 @@ from .rates import Rates
 from .rentals import Rentals
 from .telegram_ui import TelegramUI, dispatcher
 from .updates import Updates, read_json
+from .webapp import WebAppServer
 
 TASK_LABELS = {
     "presence": "Связь Playerok",
@@ -79,8 +81,12 @@ def market_from_config(config, db=None):
     return Playerok(session, config.visibility_file)
 
 
-async def readiness(db: Database, market, kosell, *, needs_kosell=True) -> tuple[bool, list[str]]:
-    snapshot = await connection_snapshot(db, market, kosell, check_kosell=needs_kosell)
+async def readiness(
+    db: Database, market, kosell, *, needs_kosell=True, littlefox=None, needs_littlefox=False
+) -> tuple[bool, list[str]]:
+    snapshot = await connection_snapshot(
+        db, market, kosell, check_kosell=needs_kosell, littlefox=littlefox, check_littlefox=needs_littlefox
+    )
     save_connections(db, snapshot)
     return not snapshot["issues"], snapshot["issues"]
 
@@ -109,7 +115,12 @@ class Runtime:
             await self.updates.check()
         if now() - self.db.get("last_readiness", 0) >= 60:
             await readiness(
-                self.db, self.engine.market, self.engine.kosell, needs_kosell=needs_kosell(self.db)
+                self.db,
+                self.engine.market,
+                self.engine.kosell,
+                needs_kosell=needs_kosell(self.db),
+                littlefox=self.engine.littlefox,
+                needs_littlefox=needs_littlefox(self.db),
             )
             snapshot = self.db.get("connection_snapshot")
             alerts = Alerts(self.engine)
@@ -194,7 +205,14 @@ class Runtime:
 
     async def connections(self):
         await self.ui.expire_logins()
-        await readiness(self.db, self.engine.market, self.engine.kosell, needs_kosell=needs_kosell(self.db))
+        await readiness(
+            self.db,
+            self.engine.market,
+            self.engine.kosell,
+            needs_kosell=needs_kosell(self.db),
+            littlefox=self.engine.littlefox,
+            needs_littlefox=needs_littlefox(self.db),
+        )
         snapshot = self.db.get("connection_snapshot")
         Alerts(self.engine).connections(snapshot["services"])
         if not self.db.get("live_enabled"):
@@ -387,8 +405,14 @@ async def serve(config: Config):
             db.decrypt(db.get("kosell_token")) if db.get("kosell_token") else config.kosell_key,
         )
     )
+    littlefox = ManagedClient(
+        LittleFox(
+            config.littlefox_url,
+            db.decrypt(db.get("littlefox_token")) if db.get("littlefox_token") else config.littlefox_key,
+        )
+    )
     bot = Bot(config.token)
-    engine = Engine(db, market, kosell, config.timezone)
+    engine = Engine(db, market, kosell, config.timezone, littlefox=littlefox)
     ui = TelegramUI(bot, engine, config.admins, config.data_dir, config.project_dir)
     ui.connection_config = config
     bot.session.middleware(PulsarEmoji(config.admins))
@@ -400,9 +424,16 @@ async def serve(config: Config):
 
     dp.errors.register(handle_error)
     runtime = Runtime(config, db, engine, ui)
+    webapp = (
+        WebAppServer(engine, config.token, config.admins, config.webapp_host, config.webapp_port)
+        if getattr(config, "webapp_enabled", False)
+        else None
+    )
     worker = health = None
     try:
         await bot.get_me()
+        if webapp is not None:
+            await webapp.start()
         worker = asyncio.create_task(runtime.loop())
         health = asyncio.create_task(health_loop(config.project_dir))
 
@@ -429,8 +460,11 @@ async def serve(config: Config):
                 except asyncio.CancelledError:
                     pass
         await ui.expire_logins_all()
+        if webapp is not None:
+            await webapp.stop()
         await engine.market.close()
         await engine.kosell.close()
+        await engine.littlefox.close()
         await bot.session.close()
         db.close()
         lock.close()

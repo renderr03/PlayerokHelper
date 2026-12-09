@@ -14,6 +14,8 @@ STAGES = {
     "wait_selection": "👤 Ждём выбор покупателя",
     "extending": "🔄 Продлеваем аренду",
     "extension_ready": "✅ Готов к продлению",
+    "lf_pending": "🛒 Закупаем в LittleFox",
+    "lf_polling": "⏳ Ожидаем выдачу LittleFox",
 }
 
 
@@ -63,6 +65,17 @@ def issue_text(code):
         "provider_check_failed": "Поставщик сейчас недоступен. Обновите баланс и каталог в его карточке позже.",
         "provider_check_cooldown": "Следующее подключение доступно через минуту.",
         "provider_not_enabled_or_checked": "Подключение к поставщику восстанавливается автоматически. Откройте подключение, если ключ изменился.",
+        "littlefox_not_configured": "Подключите API-ключ LittleFox в разделе «Подключения».",
+        "littlefox_unavailable": "LittleFox временно недоступен. Бот повторит проверку автоматически.",
+        "littlefox_out_of_stock": "Товар LittleFox закончился или недостаточно остатка у поставщика.",
+        "littlefox_insufficient_balance": "Недостаточно средств на балансе LittleFox. Пополните баланс.",
+        "littlefox_price_changed": "Цена товара в LittleFox изменилась выше допустимого лимита.",
+        "littlefox_product_missing": "Товар исчез из каталога LittleFox. Выберите другой товар.",
+        "littlefox_auth_required": "API-ключ LittleFox недействителен или отозван. Обновите ключ.",
+        "littlefox_access_denied": "Доступ к API LittleFox отключён. Проверьте настройки ключа в боте LittleFox.",
+        "littlefox_order_in_progress": "В LittleFox уже выполняется заказ на этот товар. Повтор запустится автоматически.",
+        "littlefox_idempotency_conflict": "Конфликт идемпотентности заказа LittleFox. Проверьте историю покупок у поставщика.",
+        "littlefox_invalid_quantity": "Количество единиц для LittleFox должно быть от 1 до 100.",
     }
     if code in messages:
         return messages[code]

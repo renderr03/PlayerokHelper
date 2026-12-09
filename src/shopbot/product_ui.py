@@ -1,6 +1,7 @@
 """Compact product cards; existing transaction handlers remain authoritative."""
 
 from .listing_policy import auto_hide_external
+from .models import money
 from .navigation import context
 from .seller_ui import MODE_NAMES
 from .ui_texts import issue_text
@@ -27,13 +28,22 @@ async def product_card(ui, message, item_id, section=None):
     default_parent = (
         "x:catalog:" + mode
         if external
+        else "lf:lots"
+        if mode == "littlefox"
         else "own:lots"
         if mode in {"own_rent", "own_extend"}
         else "kosell:lots"
         if mode in {"kosell", "extend"}
         else "bindings:all"
     )
-    catalog_parents = {"bindings:all", "x:catalog:stars", "x:catalog:smm", "kosell:lots", "own:lots"}
+    catalog_parents = {
+        "bindings:all",
+        "x:catalog:stars",
+        "x:catalog:smm",
+        "kosell:lots",
+        "own:lots",
+        "lf:lots",
+    }
     parent = default_parent
     if panel and section == "home":
         state_data = await panel.state.get_data()
@@ -74,6 +84,8 @@ async def product_card(ui, message, item_id, section=None):
                 ),
                 f"📦 В одной покупке: {binding['quantity']}",
             ]
+        elif mode == "littlefox":
+            lines.append(f"🦊 Товар LittleFox: #{row['product_id']} · {int(row.get('quantity') or 1)} шт.")
         elif mode in {"stock", "own_rent"}:
             table = "stock" if mode == "stock" else "own_accounts"
             count = ui.db.one(f"SELECT count(*) n FROM {table} WHERE item_id=? AND state='free'", (item_id,))[
@@ -114,20 +126,28 @@ async def product_card(ui, message, item_id, section=None):
             ]
             keys.append(("🔌 Поставщик", f"x:provider:{binding['provider_id']}"))
         else:
-            if mode in {"kosell", "extend"}:
+            if mode == "littlefox":
                 lines += [
-                    f"🎮 Игра KOSell: {row['product_id']}",
+                    f"🦊 ID товара LittleFox: {row['product_id']}",
+                    f"🔢 В одной покупке: {int(row.get('quantity') or 1)} шт.",
                 ]
-            if mode != "stock":
-                lines.append(f"🕒 Срок: {row['hours']} ч.")
-                keys.append(("🕒 Изменить срок", "lotedit:hours:" + item_id))
-            keys.append(("📝 Инструкция", "lotedit:instruction:" + item_id))
-            if mode == "own_rent":
-                keys.append(("🔑 Аккаунты пула", f"s:pool:{rid}:0"))
-            elif mode == "own_extend":
-                keys.append(("🔗 Выбрать пул для продления", f"s:pool-target:{rid}:0"))
-            elif mode == "stock":
-                keys.append(("📥 Загрузить товары", "stock:" + item_id))
+                keys.append(("🔢 Количество", f"lf:editqty:{rid}"))
+                keys.append(("📝 Инструкция", "lotedit:instruction:" + item_id))
+            else:
+                if mode in {"kosell", "extend"}:
+                    lines += [
+                        f"🎮 Игра KOSell: {row['product_id']}",
+                    ]
+                if mode != "stock":
+                    lines.append(f"🕒 Срок: {row['hours']} ч.")
+                    keys.append(("🕒 Изменить срок", "lotedit:hours:" + item_id))
+                keys.append(("📝 Инструкция", "lotedit:instruction:" + item_id))
+                if mode == "own_rent":
+                    keys.append(("🔑 Аккаунты пула", f"s:pool:{rid}:0"))
+                elif mode == "own_extend":
+                    keys.append(("🔗 Выбрать пул для продления", f"s:pool-target:{rid}:0"))
+                elif mode == "stock":
+                    keys.append(("📥 Загрузить товары", "stock:" + item_id))
         lines += ["", "📝 Инструкция:", row["instruction"] or "Не задана"]
     elif section == "promotion":
         lines += ["", "Платные действия выполняются только в пределах включённых лимитов магазина."]
@@ -144,10 +164,25 @@ async def product_card(ui, message, item_id, section=None):
         ]
     else:
         lines += ["", "ID товара: " + item_id]
+        margin = ui.db.get("margin:" + item_id) or {}
+        if margin.get("known"):
+            rec = margin.get("recommended_price")
+            lines += [
+                f"📊 Маржа: {money(margin['margin'])} ({margin.get('margin_pct', 0)}%)",
+                f"Закупка: {money(margin['cost'])} · Цена: {money(margin['price'])}"
+                + (f"\n💡 Рекомендуемая цена: {money(rec)}" if rec else ""),
+            ]
         keys = [
             ("💰 Рассчитать цену", f"v6:price:{rid}"),
             ("📋 Сохранить шаблон", f"v6:tplsave:{rid}"),
         ]
+        if mode == "littlefox":
+            keys.append(
+                (
+                    "📦 Автоснятие: " + ("🟢 вкл" if auto_hide_external(ui.db, item_id) else "⚪ выкл"),
+                    f"lf:vis:{rid}",
+                )
+            )
         if external:
             lines += [
                 f"Услуга: {binding['service_id'] or 'Telegram Stars'}",

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.7.6"><img src="https://img.shields.io/badge/Версия-0.7.6-39CDA4" alt="Версия 0.7.6"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/Версия-0.8.0-39CDA4" alt="Версия 0.8.0"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -32,6 +32,10 @@
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
+
+## 0.8.0 — LittleFox, честный P&L по лотам, контроль маржи и Telegram Mini App
+
+Добавлена интеграция поставщика цифровых товаров **LittleFox** с оптовыми ценами и автозакупкой, умное продвижение по пиковым часам и ROI, контроль маржи с алертами о росте закупки ≥ 10% и расчётом рекомендуемой цены, честный P&L по каждому лоту в боте и Excel, а также встроенная веб-панель (Telegram Mini App) с HMAC-авторизацией админов. [Что изменилось](docs/releases/v0.8.0.md)
 
 ## 0.7.6 — надёжность выдачи, воркеров и навигация в Telegram
 

@@ -24,6 +24,7 @@ MODE_NAMES = {
     "own_extend": "Своё продление",
     "stars": "Telegram Stars",
     "smm": "SMM-услуги",
+    "littlefox": "LittleFox",
 }
 
 
@@ -245,6 +246,7 @@ class SellerUI:
                 "stars": ("➕ Добавить лот Stars", "x:new:stars"),
                 "smm": ("➕ Добавить лот SMM", "x:new:smm"),
                 "own_all": ("➕ Добавить аренду", "own:new:own_rent"),
+                "littlefox": ("➕ Добавить товар", "lf:new"),
             }.get(cat["module"], ("➕ Привязать лот", "bind:new"))
             if selecting:
                 if rows:
@@ -262,6 +264,7 @@ class SellerUI:
                 controls.append(("🔁 Добавить продление", "kosell:new:extend"))
             if not cat["module"] and total:
                 controls.append(("📋 Шаблоны лотов", "v6:templates"))
+                controls.append(("📊 Маржа лотов", "v6:margins"))
             if cat["module"] == "own_rent":
                 controls.append(("📅 Календарь аренды", "v6:calendar:7:0"))
             if cat["module"] == "own_all":
@@ -277,6 +280,8 @@ class SellerUI:
             if cat["module"] == "kosell_all"
             else "s:own-catalog"
             if cat["module"] == "own_all"
+            else "lf:home"
+            if cat["module"] == "littlefox"
             else "x:home:" + cat["module"]
             if cat["module"] in {"stars", "smm"}
             else "menu:plugins"
@@ -285,9 +290,11 @@ class SellerUI:
         )
         controls.append(("‹ Назад", parent))
         keyboard += buttons(controls).inline_keyboard
-        title = {"kosell_all": "🎮 Товары KOSell", "own_all": "🎮 Свои аренды и продления"}.get(
-            cat["module"], "📦 Мои товары"
-        )
+        title = {
+            "kosell_all": "🎮 Товары KOSell",
+            "own_all": "🎮 Свои аренды и продления",
+            "littlefox": "🦊 Товары LittleFox",
+        }.get(cat["module"], "📦 Мои товары")
         await message.answer(
             title
             + f"\n\nНайдено: {count} · страница {cat['page'] + 1}"

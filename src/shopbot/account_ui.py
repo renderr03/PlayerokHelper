@@ -18,6 +18,7 @@ from .connections import EmailLogin, ManagedClient, session_input
 from .external import save_provider
 from .item_reference import item_reference
 from .kosell import KOSell
+from .littlefox import LittleFox
 from .models import ServiceError, now, rub
 from .navigation import buttons
 from .navigation import context as panel_context
@@ -106,6 +107,7 @@ class AccountUI:
         self.access_probe = probe_access
         self.login_factory = EmailLogin
         self.kosell_factory = KOSell
+        self.littlefox_factory = LittleFox
 
     async def expire_logins(self, chat_id=None):
         for key, login in list(self.logins.items()):
@@ -141,6 +143,7 @@ class AccountUI:
                         "connect:playerok",
                     ),
                     ("🎮 Подключить KOSell", "connect:key:kosell"),
+                    ("🦊 Подключить LittleFox", "connect:key:littlefox"),
                     ("⭐ Подключить Split", "connect:key:split"),
                     ("💜 Подключить SMM-панель", "connect:smm"),
                     ("‹ Назад", "menu:account"),
@@ -269,21 +272,30 @@ class AccountUI:
             )
         elif data.startswith("connect:key:"):
             preset = data.split(":")[2]
-            if preset not in {*PRESETS, "kosell"}:
+            if preset not in {*PRESETS, "kosell", "littlefox"}:
                 raise ValueError("Поставщик больше не доступен")
             await state.clear()
             await state.set_state(ConnectionForm.key)
             await state.update_data(preset=preset)
+            label = (
+                "KOSell"
+                if preset == "kosell"
+                else "LittleFox"
+                if preset == "littlefox"
+                else PRESETS[preset][2]
+            )
             await message.answer(
-                "Отправьте API-ключ "
-                + ("KOSell" if preset == "kosell" else PRESETS[preset][2])
-                + ". Его можно получить в личном кабинете поставщика.\n"
+                "Отправьте API-ключ " + label + ". Его можно получить в личном кабинете поставщика.\n"
                 "Не отправляйте пароль или seed-фразу. Сообщение с ключом будет удалено по возможности.",
                 reply_markup=controls(
                     "kosell:home"
                     if preset == "kosell"
                     and panel_context.get()
                     and panel_context.get().parent == "kosell:home"
+                    else "lf:home"
+                    if preset == "littlefox"
+                    and panel_context.get()
+                    and panel_context.get().parent == "lf:home"
                     else "connect:smm"
                     if panel_context.get() and panel_context.get().parent == "connect:smm"
                     else "connect:home"
@@ -412,6 +424,9 @@ class AccountUI:
                     if preset == "kosell":
                         await message.answer("⏳ Проверяю API-ключ KOSell…")
                         await self.apply_kosell(text)
+                    elif preset == "littlefox":
+                        await message.answer("⏳ Проверяю API-ключ LittleFox…")
+                        await self.apply_littlefox(text)
                     else:
                         save_provider(self.db, preset, text)
                     await state.clear()
@@ -426,6 +441,22 @@ class AccountUI:
                                     ("➕ Добавить аренду", "kosell:new:kosell"),
                                     ("💱 Выбрать кошелёк", "v6:wallet"),
                                     ("🎮 Товары KOSell", "kosell:home"),
+                                    ("🏠 Главное меню", "menu:home"),
+                                ]
+                            ),
+                        )
+                    elif preset == "littlefox":
+                        bal = self.db.get("littlefox_balance") or {}
+                        cat = self.db.get("littlefox_catalog") or []
+                        await message.answer(
+                            "✅ LittleFox подключён\n\n"
+                            f"💰 Баланс: {bal.get('balance', '0.00')} ₽ (в резерве: {bal.get('held', '0.00')} ₽)\n"
+                            f"📦 Товаров в каталоге: {len(cat)}\n\n"
+                            "Выберите лот Playerok и товар LittleFox для автовыдачи.",
+                            reply_markup=buttons(
+                                [
+                                    ("➕ Добавить товар", "lf:new"),
+                                    ("🦊 Раздел LittleFox", "lf:home"),
                                     ("🏠 Главное меню", "menu:home"),
                                 ]
                             ),
@@ -568,6 +599,8 @@ class AccountUI:
         )
 
     async def refresh_connections(self):
+        from .checks import needs_littlefox
+
         snapshot = self.db.get("connection_snapshot")
         if not isinstance(snapshot, dict) or now() - snapshot.get("at", 0) >= 60:
             snapshot = await connection_snapshot(
@@ -575,6 +608,8 @@ class AccountUI:
                 self.engine.market,
                 self.engine.kosell,
                 check_kosell=needs_kosell(self.db) or bool(self.db.get("kosell_token")),
+                littlefox=self.engine.littlefox,
+                check_littlefox=needs_littlefox(self.db) or bool(self.db.get("littlefox_token")),
             )
             save_connections(self.db, snapshot)
         return snapshot
@@ -666,6 +701,52 @@ class AccountUI:
                             self.db.set("setup_source", "kosell")
                         self.db.set("last_readiness", 0)
                         self.db.audit("kosell_credentials_changed", "")
+                    proxy.replace(client)
+                    saved = True
+                finally:
+                    if not saved:
+                        await client.close()
+
+    async def apply_littlefox(self, token):
+        if not 8 <= len(token) <= 4000 or any(c.isspace() for c in token):
+            raise ValueError()
+        proxy = self.managed("littlefox")
+        async with self.engine._purchase_lock:
+            async with proxy.exclusive():
+                base = (
+                    self.connection_config.littlefox_url
+                    if self.connection_config
+                    else "https://littlefox-api.ru/api/v1"
+                )
+                client = self.littlefox_factory(base, token)
+                saved = False
+                try:
+                    async with asyncio.timeout(CHECK_TIMEOUT):
+                        me = await client.me()
+                        items = await client.all_products()
+                    if int(me.get("balance_kopeks", -1)) < 0:
+                        raise ServiceError("littlefox_invalid_response")
+                    catalog = [
+                        {
+                            "id": int(p["id"]),
+                            "name": str(p.get("name") or ""),
+                            "price_kopeks": int(p["price_kopeks"]),
+                            "stock": p.get("stock"),
+                            "stock_unlimited": bool(p.get("stock_unlimited")),
+                            "available": bool(p.get("available")),
+                            "is_test": bool(p.get("is_test")),
+                            "wholesale_tiers": p.get("wholesale_tiers") or [],
+                        }
+                        for p in items[:500]
+                    ]
+                    with self.db.transaction():
+                        self.db.set("littlefox_token", self.db.encrypt(token))
+                        self.db.set("littlefox_catalog", catalog)
+                        connected_service(self.db, "littlefox", me)
+                        if not self.db.get("setup_source"):
+                            self.db.set("setup_source", "littlefox")
+                        self.db.set("last_readiness", 0)
+                        self.db.audit("littlefox_credentials_changed", "")
                     proxy.replace(client)
                     saved = True
                 finally:

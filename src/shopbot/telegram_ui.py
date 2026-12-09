@@ -21,6 +21,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    WebAppInfo,
 )
 
 from . import __version__
@@ -29,6 +30,7 @@ from .analytics import Analytics
 from .checks import connection_snapshot, preview_delivery
 from .engine import Engine
 from .external_ui import ExternalUI
+from .littlefox_ui import LittleFoxUI
 from .live_cards import LiveCards
 from .loyalty import Loyalty
 from .maintenance import update_status
@@ -117,7 +119,7 @@ class AdminOnly(BaseMiddleware):
         return await handler(event, data)
 
 
-class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
+class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, LittleFoxUI):
     def __init__(self, bot: Bot, engine: Engine, admins, data_dir, project_dir=None):
         self.bot, self.engine, self.db = bot, engine, engine.db
         self.data_dir = data_dir
@@ -185,25 +187,36 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             else "⚪ Не запущена"
         )
         shop = (self.db.get("profile") or {}).get("username") or "аккаунт пока не подключён"
+        rows = (
+            [("➕ Добавить аккаунт Playerok", "connect:playerok")] if not self.db.get("profile") else []
+        ) + [
+            ("⭐ Автонастройки", "menu:auto"),
+            ("📦 Мои лоты", "bindings:all"),
+            ("👤 Профиль", "menu:profile"),
+            ("📈 Аналитика", "menu:analytics"),
+            ("⚡ Плагины", "menu:plugins"),
+            ("⚙️ Управление магазином", "menu:account"),
+            ("📞 Поддержка", "menu:help"),
+        ]
+        markup = keyboard(rows)
+        webapp_url = self._webapp_url()
+        if webapp_url.startswith("https://") and len(markup.inline_keyboard) < 8:
+            markup.inline_keyboard.insert(
+                -2,
+                [InlineKeyboardButton(text="🌐 Веб-панель", web_app=WebAppInfo(url=webapp_url))],
+            )
         await message.answer(
             "🎮 PlayerokHelper\n"
             f"Ваш магазин · {shop}\n\n"
             f"Автоматизация: {status}\n"
             f"🔌 Подключение: {self.readiness_label()}\n\n"
             f"Версия {__version__} · выберите нужный раздел ↓",
-            reply_markup=keyboard(
-                ([("➕ Добавить аккаунт Playerok", "connect:playerok")] if not self.db.get("profile") else [])
-                + [
-                    ("⭐ Автонастройки", "menu:auto"),
-                    ("📦 Мои лоты", "bindings:all"),
-                    ("👤 Профиль", "menu:profile"),
-                    ("📈 Аналитика", "menu:analytics"),
-                    ("⚡ Плагины", "menu:plugins"),
-                    ("⚙️ Управление магазином", "menu:account"),
-                    ("📞 Поддержка", "menu:help"),
-                ]
-            ),
+            reply_markup=markup,
         )
+
+    def _webapp_url(self) -> str:
+        raw = self.db.get("webapp_url") or getattr(getattr(self, "connection_config", None), "webapp_url", "")
+        return str(raw or "").strip()
 
     async def cancel(self, message, state):
         await self.clear_photo_preview(state, message.chat.id)
@@ -613,6 +626,16 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 return
             if await self.seller_callback(message, data, state):
                 return
+            if await self.lf_callback(message, data, state):
+                return
+            if data == "webapp:home":
+                return await self.webapp_menu(message)
+            if data == "v6:margins":
+                return await self.margins_menu(message)
+            if data.startswith("analytics:pnl:"):
+                return await self.pnl_menu(message, int(data.split(":")[2]))
+            if data.startswith("promo:roi:"):
+                return await self.promo_roi_menu(message, int(data.split(":")[2]))
             if data == "updates:home":
                 return await self.updates_menu(message, state)
             if data in {"updates:history", "updates:tools"}:
@@ -693,6 +716,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                             ("🎮 Свой пул аренды", "s:own-catalog"),
                             ("Telegram Stars", "x:home:stars"),
                             ("SMM-услуги", "x:home:smm"),
+                            ("🦊 LittleFox", "lf:home"),
                             ("🎁 Бонусные товары", "s:loyalty"),
                             ("‹ Назад", "menu:home"),
                         ]
@@ -736,14 +760,20 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 return await self.attention_menu(message)
             if data.startswith("toggle:"):
                 key = data.split(":")[1]
-                if key not in {"daily_report", "paused", "paid_enabled", "offline_override"}:
+                if key not in {
+                    "daily_report",
+                    "paused",
+                    "paid_enabled",
+                    "offline_override",
+                    "promo_peak_enabled",
+                }:
                     return
                 self.db.set(key, not self.db.get(key))
                 if key == "daily_report":
                     return await self.navigate(message, "analytics:settings", state)
                 if key == "paused":
                     return await self.navigate(message, "menu:account", state)
-                if key == "paid_enabled":
+                if key in {"paid_enabled", "promo_peak_enabled"}:
                     return await self.navigate(message, "promotion", state)
                 return await self.navigate(message, "auto:schedule", state)
             if data.startswith("feature:"):
@@ -796,7 +826,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     "work_hours": "Рабочие часы по Москве: например 9-23. Для круглосуточной работы: 0-24.",
                     "action_limit": "Максимальная стоимость одной операции в рублях (0 запрещает платные действия).",
                     "daily_budget": "Общий суточный бюджет продвижения в рублях. День считается по часовому поясу магазина.",
+                    "promo_peak_hours": "Пиковые часы поднятия (например 10-23, по часовому поясу магазина). Для ночного окна можно указать 22-6.",
                     "fee_percent": "Комиссия Playerok в процентах: например 10. Отправьте - , чтобы добавить комиссию позже.",
+                    "margin_alert_percent": "Минимальная маржа в процентах (0–90, например 10). При падении ниже бот пришлёт предупреждение.",
+                    "webapp_url": "Пришлите HTTPS-адрес вашей веб-панели (например https://panel.example.com), либо - чтобы очистить ссылку.",
                     "report_time": "Время ежедневного отчёта: ЧЧ:ММ, часовой пояс магазина.",
                     "report_filter": "Период: ГГГГ-ММ-ДД ГГГГ-ММ-ДД (обе даты включительно). "
                     "Необязательно добавьте item=ID или module=kosell/stock/extend.",
@@ -1118,6 +1151,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             self.analytics.text(),
             reply_markup=keyboard(
                 [
+                    ("💰 P&L по лотам", "analytics:pnl:7"),
+                    ("📉 Маржа и цены", "v6:margins"),
                     ("📊 Графики и сравнение", "v6:stats:7"),
                     ("📊 Выгрузить Excel", "report:all"),
                     ("📦 Товары", "analytics:items"),
@@ -1129,16 +1164,160 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             ),
         )
 
+    async def pnl_menu(self, message, days: int = 7):
+        days = days if days in {1, 7, 30} else 7
+        start = now() - days * 86400
+        rows = self.analytics.by_item(start=start)
+        s = self.analytics.summary(start=start)
+        lines = [
+            f"💰 P&L по лотам за {days} дн.",
+            "",
+            f"Выручка: {money(s['gross'])} · Комиссия: {money(s['commission'])}",
+            f"Закупки: {money(s['cost'])} · Продвижение: {money(s['promotion'])}",
+            f"Чистая прибыль: {money(s['profit'])}",
+            "",
+        ]
+        min_pct = float(self.db.get("margin_alert_percent", 10) or 0)
+        if not rows:
+            lines.append("Сделок и расходов за выбранный период пока нет.")
+        else:
+            for r in rows[:12]:
+                pct = f"{r['margin_pct']}%" if r["margin_pct"] is not None else "—"
+                icon = (
+                    "🔴"
+                    if r["net_profit"] < 0 or (r["margin_pct"] is not None and r["margin_pct"] < min_pct)
+                    else "🟢"
+                )
+                lines.append(
+                    f"{icon} {safe_html(r['title'][:36])}\n"
+                    f"   Выручка {money(r['gross'])} · Пром. {money(r['promotion'])} · "
+                    f"Прибыль {money(r['net_profit'])} ({pct})"
+                )
+        period_buttons = [(f"📅 {d} дн.", f"analytics:pnl:{d}") for d in (1, 7, 30) if d != days]
+        return await message.answer(
+            "\n".join(lines),
+            reply_markup=keyboard(
+                [*period_buttons, ("📊 Маржа и цены", "v6:margins"), ("‹ Назад", "menu:analytics")]
+            ),
+        )
+
+    async def margins_menu(self, message):
+        rows = self.db.all("SELECT * FROM bindings ORDER BY title, item_id")
+        threshold = float(self.db.get("margin_alert_percent", 10) or 0)
+        fee = self.db.get("fee_percent")
+        parsed = []
+        for b in rows:
+            m = self.db.get("margin:" + b["item_id"]) or {}
+            parsed.append((b, m if isinstance(m, dict) else {}))
+        parsed.sort(key=lambda pair: (0 if pair[1].get("known") else 1, pair[1].get("margin_pct", 9999)))
+        lines = [
+            "📉 Контроль маржи и цен",
+            "",
+            f"Порог алерта: {threshold:g}% · Комиссия Playerok: {f'{fee}%' if fee is not None else 'не задана'}",
+            "",
+        ]
+        if not parsed:
+            lines.append("Привязанных лотов пока нет.")
+        else:
+            for b, m in parsed[:15]:
+                title = safe_html((b["title"] or b["item_id"])[:36])
+                if not m.get("known"):
+                    lines.append(f"⚪ {title} — ожидает расчёта себестоимости")
+                    continue
+                icon = "🔴" if m["margin"] < 0 or m.get("margin_pct", 0) < threshold else "🟢"
+                rec = (
+                    f" → рек. цена от {money(m['recommended_price'])}"
+                    if m.get("recommended_price") and m["recommended_price"] > m["price"]
+                    else ""
+                )
+                lines.append(
+                    f"{icon} {title}\n"
+                    f"   Цена {money(m['price'])} · Закуп {money(m['cost'])} · "
+                    f"Маржа {money(m['margin'])} ({m.get('margin_pct', 0)}%){rec}"
+                )
+        return await message.answer(
+            "\n".join(lines),
+            reply_markup=keyboard(
+                [
+                    ("⚙️ Порог маржи (%)", "edit:margin_alert_percent"),
+                    ("💰 Комиссия Playerok", "edit:fee_percent"),
+                    ("💰 P&L по лотам", "analytics:pnl:7"),
+                    ("‹ Назад", "menu:analytics"),
+                ]
+            ),
+        )
+
+    async def promo_roi_menu(self, message, days: int = 7):
+        days = 30 if days == 30 else 7
+        roi = self.analytics.promotion_roi(days)
+        total_roi_text = f"{roi['roi_pct']}%" if roi["roi_pct"] is not None else "—"
+        lines = [
+            f"📊 ROI продвижения за {days} дн.",
+            "",
+            f"Расход на поднятия: {money(roi['total_promo'])}",
+            f"Выручка этих лотов: {money(roi['total_gross'])}",
+            f"Чистая прибыль: {money(roi['total_profit'])}",
+            f"Общий ROI: {total_roi_text}",
+            "",
+        ]
+        if not roi["items"]:
+            lines.append("Платных поднятий за выбранный период не было.")
+        else:
+            for item in roi["items"][:12]:
+                pct = f"{item['roi_pct']}%" if item["roi_pct"] is not None else "—"
+                icon = "🔴" if item["net_profit"] < 0 else "🟢"
+                lines.append(
+                    f"{icon} {safe_html(item['title'][:36])}\n"
+                    f"   Поднятий: {item['bumps']} · Расход {money(item['promo_spend'])} · "
+                    f"Прибыль {money(item['net_profit'])} (ROI {pct})"
+                )
+        other_day = 30 if days == 7 else 7
+        return await message.answer(
+            "\n".join(lines),
+            reply_markup=keyboard(
+                [(f"📅 За {other_day} дн.", f"promo:roi:{other_day}"), ("‹ Назад", "promotion")]
+            ),
+        )
+
+    async def webapp_menu(self, message):
+        url = self._webapp_url()
+        cfg = getattr(self, "connection_config", None)
+        enabled = bool(getattr(cfg, "webapp_enabled", False))
+        host = getattr(cfg, "webapp_host", "127.0.0.1")
+        port = getattr(cfg, "webapp_port", 8080)
+        lines = [
+            "🌐 Веб-панель (Telegram Mini App)",
+            "",
+            f"Встроенный сервер: {'🟢 включён' if enabled else '⚪ выключен'} ({host}:{port})",
+            f"HTTPS-ссылка: {safe_html(url) if url else 'не задана'}",
+            "",
+            "Доступ защищён криптографической проверкой Telegram initData и списком админов.",
+        ]
+        markup = keyboard(
+            [
+                ("✏️ Указать HTTPS-ссылку", "edit:webapp_url"),
+                ("‹ Назад", "menu:account"),
+            ]
+        )
+        if url.startswith("https://"):
+            markup.inline_keyboard.insert(
+                0,
+                [InlineKeyboardButton(text="🌐 Открыть Mini App", web_app=WebAppInfo(url=url))],
+            )
+        return await message.answer("\n".join(lines), reply_markup=markup)
+
     async def report_settings(self, message):
         fee = self.db.get("fee_percent")
         fee_label = f"{fee}%" if fee is not None else "не задана (учитывается 0%)"
+        margin_pct = self.db.get("margin_alert_percent", 10)
         await message.answer(
             "⚙️ Настройки отчёта\n\nЕжедневный отчёт: "
             + ("🟢 включён" if self.db.get("daily_report") else "⚪ выключен")
             + "\n🕒 Время: "
             + self.db.get("report_time")
             + "\n💰 Комиссия Playerok: "
-            + fee_label,
+            + fee_label
+            + f"\n📉 Порог маржи: {margin_pct}%",
             reply_markup=keyboard(
                 [
                     (
@@ -1147,6 +1326,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     ),
                     ("🕒 Время отправки", "edit:report_time"),
                     ("💰 Комиссия Playerok", "edit:fee_percent"),
+                    ("📉 Порог маржи (%)", "edit:margin_alert_percent"),
                     ("‹ Назад", "menu:analytics"),
                 ]
             ),
@@ -1163,6 +1343,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                         "▶️ Возобновить магазин" if self.db.get("paused") else "⏸ Приостановить магазин",
                         "toggle:paused",
                     ),
+                    ("🌐 Веб-панель", "webapp:home"),
                     ("⬆️ Обновления", "updates:home"),
                     ("🗃 Резервная копия", "backup"),
                     ("‹ Назад", "menu:home"),
@@ -1171,15 +1352,34 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         )
 
     async def promotion_menu(self, message):
+        day = datetime.now(self.engine.tz).date().isoformat()
+        spent = self.db.one(
+            "SELECT coalesce(sum(amount),0) n FROM expenses "
+            "WHERE day=? AND kind!='bonus' AND state IN ('reserved','paid')",
+            (day,),
+        )["n"]
+        daily_budget = self.db.get("daily_budget") or 0
+        rem = max(0, daily_budget - spent)
+        peak_on = bool(self.db.get("promo_peak_enabled"))
+        p_start = int(self.db.get("promo_peak_start", 10))
+        p_end = int(self.db.get("promo_peak_end", 23))
         return await message.answer(
             f"Платные действия: {'включены' if self.db.get('paid_enabled') else 'выключены'}\n"
             f"Одна операция: {money(self.db.get('action_limit'))}\n"
-            f"Суточный бюджет: {money(self.db.get('daily_budget'))}",
+            f"Суточный бюджет: {money(daily_budget)}\n"
+            f"Сегодня потрачено: {money(spent)} · остаток: {money(rem)}\n"
+            f"Пиковые часы: {'🟢 ' + f'{p_start:02d}:00–{p_end:02d}:00' if peak_on else '⚪ круглосуточно'}",
             reply_markup=keyboard(
                 [
                     ("Включить / выключить платные действия", "toggle:paid_enabled"),
                     ("Лимит операции", "edit:action_limit"),
                     ("Суточный бюджет", "edit:daily_budget"),
+                    (
+                        "⏰ Пиковые часы: ВКЛ" if peak_on else "⏰ Пиковые часы: ВЫКЛ",
+                        "toggle:promo_peak_enabled",
+                    ),
+                    ("🕒 Настроить часы пика", "edit:promo_peak_hours"),
+                    ("📊 ROI продвижения", "promo:roi:7"),
                     ("‹ Назад", "menu:auto"),
                 ]
             ),
@@ -1397,6 +1597,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     return await message.answer("Лот уже привязан. Его настройки доступны в списке лотов.")
                 prompt = "Выберите тип выдачи кнопкой: аренда, склад, Telegram Stars или SMM."
             elif step == 1:
+                if text == "littlefox":
+                    title = (data.get("catalog_title") or b.get("title") or b["item_id"])[:150]
+                    await state.clear()
+                    return await self.lf_start_wizard(message, state, b["item_id"], title)
                 if text in {"stars", "smm"}:
                     await state.clear()
                     await self.external_prompt(
@@ -1487,6 +1691,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 "extend",
                 "own_rent",
                 "own_extend",
+                "littlefox",
             }:
                 return await self.binding_input(
                     message.model_copy(update={"text": data["binding_mode"]}).as_(self.bot), state
@@ -1530,6 +1735,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         context = await state.get_data()
         key = context["edit"]
         text = (message.text or "").strip()
+        if key.startswith("lf:"):
+            return await self.lf_value(message, state, key, text, context)
         if key.startswith("x:"):
             return await self.external_value(message, state, key, text, context)
         if key.startswith("s:"):
@@ -1574,6 +1781,22 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                     raise ValueError()
                 self.db.set("work_start", start)
                 self.db.set("work_end", end)
+            elif key == "promo_peak_hours":
+                start, end = map(int, text.split("-"))
+                if not 0 <= start <= 23 or not 0 <= end <= 23 or start == end:
+                    raise ValueError()
+                self.db.set("promo_peak_start", start)
+                self.db.set("promo_peak_end", end)
+            elif key == "margin_alert_percent":
+                value = float(Decimal(text.replace(",", ".")))
+                if not 0 <= value <= 90:
+                    raise ValueError()
+                self.db.set("margin_alert_percent", int(value) if value.is_integer() else value)
+            elif key == "webapp_url":
+                cleaned = "" if text in {"-", "очистить"} else text.rstrip("/")
+                if cleaned and not cleaned.startswith("https://"):
+                    raise ValueError()
+                self.db.set("webapp_url", cleaned)
             elif key in {"action_limit", "daily_budget"}:
                 amount = rub(text.replace(",", "."))
                 if amount < 0:

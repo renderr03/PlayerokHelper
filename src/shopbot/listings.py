@@ -8,6 +8,7 @@ from .alerts import Alerts
 from .checks import recovery_item
 from .engine import Engine
 from .listing_policy import EXTERNAL_MODES, auto_hide_external, safe_reason
+from .littlefox import total_kopeks
 from .margins import record
 from .models import ServiceError, money, now, rub
 from .ui_texts import issue_text
@@ -19,15 +20,36 @@ class Listings:
         self.engine, self.db = engine, engine.db
         self.lock = asyncio.Lock()
 
-    async def availability(self, binding, products, balance, quotes=None):
+    async def availability(
+        self, binding, products, balance, quotes=None, *, lf_products=None, lf_balance=None
+    ):
         self.engine.refresh_delivery_hold(binding["item_id"])
         paused = self.db.one("SELECT paused FROM bindings WHERE item_id=?", (binding["item_id"],))
         if paused:
             binding = {**binding, "paused": paused["paused"]}
-        if binding["module"] in {"kosell", "extend"}:
+        if binding["module"] in {"kosell", "extend"} or binding.get("fulfillment") == "littlefox":
             binding = await self.engine.purchase_binding(binding)
         if self.db.get("paused") or binding["paused"]:
             return "manual_pause"
+        if binding.get("fulfillment") == "littlefox":
+            if lf_products is None or lf_balance is None:
+                return "littlefox_unavailable"
+            product = lf_products.get(binding["product_id"])
+            if not product:
+                return "littlefox_product_missing"
+            qty = max(1, int(binding.get("quantity") or 1))
+            if not product.get("available") or (
+                not product.get("stock_unlimited") and int(product.get("stock") or 0) < qty
+            ):
+                return "littlefox_out_of_stock"
+            if binding["max_cost"] <= 0:
+                return "cost_limit_not_configured"
+            cost = total_kopeks(product, qty)
+            if cost > binding["max_cost"]:
+                return "purchase_limit_exceeded"
+            if lf_balance < cost:
+                return "littlefox_insufficient_balance"
+            return None
         if binding.get("fulfillment") in EXTERNAL_MODES:
             try:
                 await self.engine.external.preview(self.engine.external.binding(binding["item_id"]))
@@ -114,11 +136,38 @@ class Listings:
                     self.db.notify(
                         "KOSell недоступен: скрываем связанные лоты.", f"kosell_outage:{int(now() // 3600)}"
                     )
+            lf_products = lf_balance = None
+            if any(b.get("fulfillment") == "littlefox" for b in rows):
+                try:
+                    if getattr(self.engine.littlefox, "configured", False):
+                        lf_list = await self.engine.littlefox.all_products()
+                        lf_products = {int(p["id"]): p for p in lf_list}
+                        lf_me = await self.engine.littlefox.me()
+                        lf_balance = int(lf_me.get("balance_kopeks") or 0)
+                        self.db.set(
+                            "littlefox_catalog",
+                            [
+                                {
+                                    "id": int(p["id"]),
+                                    "name": str(p.get("name") or ""),
+                                    "price_kopeks": int(p["price_kopeks"]),
+                                    "stock": p.get("stock"),
+                                    "stock_unlimited": bool(p.get("stock_unlimited")),
+                                    "available": bool(p.get("available")),
+                                    "wholesale_tiers": p.get("wholesale_tiers") or [],
+                                }
+                                for p in lf_list[:500]
+                            ],
+                        )
+                except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
+                    lf_products = lf_balance = None
             for binding in rows:
                 if recovery_item(self.db, binding["item_id"]):
                     continue
                 try:
-                    reason = await self.availability(binding, products, balance, quotes)
+                    reason = await self.availability(
+                        binding, products, balance, quotes, lf_products=lf_products, lf_balance=lf_balance
+                    )
                 except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
                     reason = "quote_unavailable"
                 item_id = binding["item_id"]
@@ -137,7 +186,7 @@ class Listings:
                     item = await self.engine.market.item(item_id)
                     if not item or (item.get("user") or {}).get("id") != self.engine.market.user_id:
                         raise ServiceError("listing_unavailable")
-                    record(self.engine, binding, item, quotes)
+                    record(self.engine, binding, item, quotes, lf_products=lf_products)
                     intent = self.db.get("visibility_intent:" + item_id)
                     if (
                         intent == "hide"
@@ -200,6 +249,13 @@ class Listings:
                             await self.action(binding, item, "publish")
                     elif binding["auto_bump"] and item["status"] == "APPROVED":
                         if now() - binding["last_bump"] >= binding["bump_interval"]:
+                            if self.db.get("promo_peak_enabled"):
+                                h = datetime.now(self.engine.tz).hour
+                                start = int(self.db.get("promo_peak_start", 10))
+                                end = int(self.db.get("promo_peak_end", 23))
+                                in_peak = (start <= h < end) if start <= end else (h >= start or h < end)
+                                if not in_peak:
+                                    continue
                             await self.action(binding, item, "bump")
                 except ServiceError as exc:
                     self.db.notify(
@@ -239,6 +295,16 @@ class Listings:
                 elif cost > action_limit:
                     reason = f"Превышен лимит одной операции ({money(action_limit)})."
                 elif spent + cost > daily_budget:
+                    if spent > 0:
+                        rem = max(0, daily_budget - spent)
+                        self.db.notify(
+                            "✅ Суточный бюджет продвижения исчерпан\n\n"
+                            f"Потрачено: {money(spent)} из {money(daily_budget)}. "
+                            f"Остаток ({money(rem)}) меньше цены поднятия ({money(cost)}).",
+                            f"budget_done:{day}",
+                            purpose="listing_budget",
+                        )
+                        return
                     reason = f"Остаток суточного бюджета: {money(max(0, daily_budget - spent))}."
                 if reason:
                     action = "поднятие" if kind == "bump" else "повторное выставление"

@@ -32,7 +32,8 @@ async def test_profit_refunds_costs_and_excel_injection(app, tmp_path):
     assert s["complete"]
     path = report.export(tmp_path / "report.xlsx")
     workbook = load_workbook(path)
-    assert len(workbook.sheetnames) == 10
+    assert len(workbook.sheetnames) == 11
+    assert "P&L по лотам" in workbook.sheetnames
     assert workbook["Сделки"]["C2"].value.startswith("'=")
     assert all(cell.data_type != "f" for sheet in workbook for row in sheet for cell in row)
 

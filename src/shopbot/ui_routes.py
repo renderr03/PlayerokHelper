@@ -42,9 +42,15 @@ VIEWS = {
     "kosell:home",
     "kosell:lots",
     "own:lots",
+    "lf:home",
+    "lf:lots",
+    "lf:test",
+    "v6:margins",
+    "webapp:home",
 }
 VIEW_PATTERN = re.compile(
     r"(?:auto:event:[a-z_]+|product:(?:delivery|promotion|details):\d+|orderbinding:\d+|(?:lot|order):[\w-]+|(?:orders|attention-orders):\d+|"
+    r"analytics:pnl:\d+|promo:roi:\d+|"
     r"s:(?:inbox:[a-z]+:\d+|chat:\d+|pool:\d+:\d+|account:\d+)|"
     r"x:(?:home:(?:stars|smm)|catalog:(?:stars|smm)|provider:\d+|orders:(?:stars|smm):\d+|order:\d+|services:\d+:\d+)|"
     r"v6:(?:templates:\d+|template:[a-f0-9]{12}|customers:\d+|customer:\d+|calendar:[17]:\d+|"
@@ -82,8 +88,16 @@ def parent_route(route):
         return "updates:home"
     if route.startswith("connect:"):
         return "connect:home"
-    if route in {"analytics:settings", "analytics:items"} or route.startswith("v6:stats:"):
+    if route in {"analytics:settings", "analytics:items"} or route.startswith(
+        ("v6:stats:", "analytics:pnl:")
+    ):
         return "menu:analytics"
+    if route.startswith("promo:roi:"):
+        return "promotion"
+    if route == "v6:margins":
+        return "bindings:all"
+    if route == "webapp:home":
+        return "menu:account"
     if route.startswith("v6:price:"):
         return "product:details:" + route.rsplit(":", 1)[1]
     if route.startswith("v6:template:"):
@@ -106,9 +120,11 @@ def parent_route(route):
         return "s:own-catalog"
     if route in {"kosell:lots", "v6:wallet"}:
         return "kosell:home"
+    if route == "lf:lots" or route == "lf:test":
+        return "lf:home"
     if route == "own:lots":
         return "s:own-catalog"
-    if route.startswith("x:home:") or route in {"kosell:home", "s:own-catalog", "s:loyalty"}:
+    if route.startswith("x:home:") or route in {"kosell:home", "lf:home", "s:own-catalog", "s:loyalty"}:
         return "menu:plugins"
     if route.startswith("x:catalog:"):
         return "x:home:" + route.rsplit(":", 1)[1]
@@ -150,6 +166,14 @@ def form_origin(action, current="menu:home"):
         return current if current in {"kosell:home", "kosell:lots"} else "kosell:home"
     if action.startswith("own:new:"):
         return current if current in {"s:own-catalog", "own:lots"} else "s:own-catalog"
+    if action == "lf:new":
+        return current if current in {"lf:home", "lf:lots"} else "lf:home"
+    if action in {"edit:promo_peak_hours"}:
+        return "promotion"
+    if action in {"edit:margin_alert_percent"}:
+        return "analytics:settings"
+    if action == "edit:webapp_url":
+        return "webapp:home"
     return view_route(current) or "menu:home"
 
 

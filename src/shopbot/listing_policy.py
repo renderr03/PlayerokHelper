@@ -2,7 +2,7 @@
 
 import re
 
-EXTERNAL_MODES = {"stars", "smm"}
+EXTERNAL_MODES = {"stars", "smm", "littlefox"}
 EXTERNAL_ISSUES = {
     "external_provider_not_ready",
     "external_provider_invalid_response",
@@ -23,6 +23,14 @@ EXTERNAL_ISSUES = {
     "provider_invalid_amount",
     "provider_invalid_currency",
     "provider_contract_changed",
+    "littlefox_not_configured",
+    "littlefox_unavailable",
+    "littlefox_out_of_stock",
+    "littlefox_insufficient_balance",
+    "littlefox_price_changed",
+    "littlefox_product_missing",
+    "littlefox_auth_required",
+    "littlefox_access_denied",
 }
 LISTING_ISSUES = EXTERNAL_ISSUES | {
     "manual_pause",

@@ -286,6 +286,47 @@ class Analytics:
             ),
         )
         expense_rows = self.expenses(start, end, item_id, module)
+        pnl_rows = self.by_item(start, end, module=module)
+        if item_id:
+            pnl_rows = [r for r in pnl_rows if r["item_id"] == item_id]
+        sheet(
+            "P&L по лотам",
+            [
+                "Лот",
+                "Название",
+                "Модуль",
+                "Заказов",
+                "Подтв.",
+                "Выручка, коп.",
+                "Комиссия, коп.",
+                "Закупка, коп.",
+                "Продвижение, коп.",
+                "Бонусы, коп.",
+                "Возвраты, коп.",
+                "Чистая прибыль, коп.",
+                "Маржа %",
+                "Доля пром. %",
+            ],
+            (
+                [
+                    r["item_id"],
+                    r["title"],
+                    r["module"],
+                    r["orders"],
+                    r["confirmed"],
+                    r["gross"],
+                    r["commission"],
+                    r["cost"],
+                    r["promotion"],
+                    r["bonus_cost"],
+                    r["refunds"],
+                    r["net_profit"],
+                    r["margin_pct"],
+                    r["promo_share_pct"],
+                ]
+                for r in pnl_rows
+            ),
+        )
         sheet(
             "Расходы",
             ["Операция", "Лот", "Вид", "Сумма, коп.", "Статус", "День"],
@@ -300,6 +341,130 @@ class Analytics:
         book.save(path)
         path.chmod(0o600)
         return path
+
+    def by_item(self, start=0, end=None, *, module=None) -> list[dict]:
+        end = end if end is not None else now() + 1
+        orders = self.orders(start, end, module=module)
+        expenses = self.expenses(start, end, None, module)
+        external = {p["order_id"]: p for p in self.db.all("SELECT * FROM provider_orders")}
+        bindings = {
+            b["item_id"]: b for b in self.db.all("SELECT item_id,title,module,fulfillment FROM bindings")
+        }
+        order_item = {r["id"]: r["item_id"] for r in orders}
+        grouped_orders = defaultdict(list)
+        for row in orders:
+            grouped_orders[row["item_id"]].append(row)
+        promo_by_item = defaultdict(int)
+        bonus_by_item = defaultdict(int)
+        for exp in expenses:
+            if exp["state"] != "paid":
+                continue
+            eid = exp.get("item_id") or order_item.get(exp.get("order_id")) or ""
+            if not eid:
+                continue
+            if exp["kind"] == "bonus":
+                bonus_by_item[eid] += exp["amount"]
+            else:
+                promo_by_item[eid] += exp["amount"]
+        fee_percent = self.db.get("fee_percent")
+        all_ids = set(grouped_orders) | set(promo_by_item) | set(bonus_by_item)
+        results = []
+        for iid in all_ids:
+            group = grouped_orders.get(iid, [])
+            confirmed = [r for r in group if r["market_status"] in {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}]
+            gross = sum(r["price"] for r in confirmed)
+            refunds = sum(r["price"] for r in group if r["market_status"] == "ROLLED_BACK")
+            incurred = [
+                r
+                for r in group
+                if r["rental_uid"]
+                or r["delivered_at"]
+                or (r["module"] in {"stock", "own_rent"} and r["stage"] == "sending")
+                or external.get(r["id"], {}).get("cost_known")
+            ]
+            cost = sum(r["cost"] or 0 for r in incurred)
+            unknown_ids = {r["id"] for r in confirmed + incurred if r["cost"] is None}
+            unknown_ids.update(
+                r["id"]
+                for r in group
+                if r["stage"] == "review" and r["module"] == "extend" and r["cost"] is None
+            )
+            commission = (
+                int(Decimal(gross) * Decimal(str(fee_percent)) / 100) if fee_percent is not None else None
+            )
+            promotion = promo_by_item.get(iid, 0)
+            bonus_cost = bonus_by_item.get(iid, 0)
+            net_profit = gross - cost - promotion - bonus_cost - (commission or 0)
+            b = bindings.get(iid, {})
+            title = b.get("title") or next((r["title"] for r in group if r.get("title")), iid)
+            mod = (
+                b.get("fulfillment")
+                or b.get("module")
+                or next((r["module"] for r in group if r.get("module")), "—")
+            )
+            results.append(
+                {
+                    "item_id": iid,
+                    "title": title,
+                    "module": mod,
+                    "orders": len(group),
+                    "confirmed": len(confirmed),
+                    "gross": gross,
+                    "refunds": refunds,
+                    "commission": commission,
+                    "cost": cost,
+                    "unknown_costs": len(unknown_ids),
+                    "promotion": promotion,
+                    "bonus_cost": bonus_cost,
+                    "net_profit": net_profit,
+                    "margin_pct": round(net_profit * 100 / gross, 1) if gross > 0 else None,
+                    "promo_share_pct": round(promotion * 100 / gross, 1) if gross > 0 else None,
+                    "complete": len(unknown_ids) == 0 and commission is not None,
+                }
+            )
+        results.sort(key=lambda r: (-r["net_profit"], -r["gross"], r["item_id"]))
+        return results
+
+    def promotion_roi(self, days: int = 7) -> dict:
+        start = now() - max(1, int(days)) * 86400
+        end = now() + 1
+        pnl = {r["item_id"]: r for r in self.by_item(start, end)}
+        actions = self.db.all(
+            "SELECT item_id, count(*) n FROM listing_actions "
+            "WHERE created_at>=? AND created_at<? AND state='done' AND kind IN ('bump','publish') "
+            "GROUP BY item_id",
+            (start, end),
+        )
+        bumps = {r["item_id"]: r["n"] for r in actions}
+        items = []
+        for iid, row in pnl.items():
+            if row["promotion"] <= 0 and bumps.get(iid, 0) <= 0:
+                continue
+            promo = row["promotion"]
+            items.append(
+                {
+                    "item_id": iid,
+                    "title": row["title"],
+                    "bumps": bumps.get(iid, 0),
+                    "promo_spend": promo,
+                    "gross": row["gross"],
+                    "net_profit": row["net_profit"],
+                    "roi_pct": round(row["net_profit"] * 100 / promo, 1) if promo > 0 else None,
+                    "roas": round(row["gross"] / promo, 2) if promo > 0 else None,
+                }
+            )
+        items.sort(key=lambda r: (-r["promo_spend"], -r["net_profit"], r["item_id"]))
+        total_promo = sum(i["promo_spend"] for i in items)
+        total_gross = sum(i["gross"] for i in items)
+        total_profit = sum(i["net_profit"] for i in items)
+        return {
+            "days": int(days),
+            "total_promo": total_promo,
+            "total_gross": total_gross,
+            "total_profit": total_profit,
+            "roi_pct": round(total_profit * 100 / total_promo, 1) if total_promo > 0 else None,
+            "items": items,
+        }
 
     @staticmethod
     def _date(value):

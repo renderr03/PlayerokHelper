@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "PlayerokHelper"
-version = "0.7.6"
+version = "0.8.0"
 description = "Single-store Playerok automation with KOSell and encrypted stock"
 requires-python = ">=3.11"
 license-files = ["THIRD_PARTY_NOTICES.md"]
@@ -24,7 +24,7 @@ playerokhelper = "shopbot.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-shopbot = ["contracts/*.graphql", "schema.sql"]
+shopbot = ["contracts/*.graphql", "schema.sql", "webapp_ui.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

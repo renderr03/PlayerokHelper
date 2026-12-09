@@ -11,7 +11,7 @@ from decimal import ROUND_CEILING, Decimal
 from .models import now
 from .providers import PRESETS
 
-MODES = {"kosell", "extend", "stock", "own_rent", "own_extend", "stars", "smm"}
+MODES = {"kosell", "extend", "stock", "own_rent", "own_extend", "stars", "smm", "littlefox"}
 TAGS = {"regular": "Постоянный", "help": "Нужна помощь", "manual": "Ручной ответ"}
 
 

@@ -11,6 +11,7 @@ from .alerts import Alerts
 from .checks import recovery_item
 from .db import Database
 from .external import MODES, External
+from .littlefox import LittleFox, total_kopeks
 from .loyalty import Loyalty
 from .models import Deal, ServiceError, money, now, rub, timestamp
 from .order_binding import resolve as resolve_binding
@@ -26,8 +27,9 @@ CONFIRMED = {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
 
 
 class Engine:
-    def __init__(self, db: Database, market, kosell, timezone="Europe/Moscow"):
+    def __init__(self, db: Database, market, kosell, timezone="Europe/Moscow", littlefox=None):
         self.db, self.market, self.kosell = db, market, kosell
+        self.littlefox = littlefox if littlefox is not None else LittleFox()
         self.tz = ZoneInfo(timezone)
         self._locks: dict[str, asyncio.Lock] = {}
         self._purchase_lock = asyncio.Lock()
@@ -66,7 +68,7 @@ class Engine:
         if automatic_limits(self.db, item_id):
             for row in self.db.all("SELECT stage,cost,price FROM orders WHERE item_id=?", (item_id,)):
                 if (
-                    row["stage"] in {"review", "rent_pending", "extending"}
+                    row["stage"] in {"review", "rent_pending", "extending", "lf_pending", "lf_polling"}
                     or row["cost"] is not None
                     and row["cost"] > purchase_budget(self.db, row["price"])
                 ):
@@ -440,7 +442,7 @@ class Engine:
                 if not binding:
                     self.fail(order_id, "binding_missing")
                     return
-                if row["module"] in {"kosell", "extend"}:
+                if row["module"] in {"kosell", "extend", "littlefox"}:
                     binding = await self.purchase_binding(binding, min(row["price"], fresh.price))
                 if binding["paused"] and row["stage"] == "new":
                     self.fail(order_id, "listing_paused")
@@ -454,8 +456,29 @@ class Engine:
                         # paid order or blocking stock deliveries in other lots.
                         self.db.set("retry:" + order_id, now() + 15)
                         return
+                if row["stage"] == "new" and row["module"] == "littlefox":
+                    supplier = (self.db.get("connection_snapshot") or {}).get("services", {}).get("littlefox")
+                    if not getattr(self.littlefox, "configured", False) or (
+                        supplier is not None and not supplier["ok"]
+                    ):
+                        self.db.set("retry:" + order_id, now() + 15)
+                        return
                 if row["module"] in MODES:
                     await self.external.process(row, self.external.binding(row["item_id"]))
+                    return
+                if row["module"] == "littlefox":
+                    if row["stage"] == "new":
+                        await self.prepare_littlefox(row, binding)
+                        row = self.order(order_id)
+                        if not row or row["stage"] in TERMINAL or row["market_status"] == "ROLLED_BACK":
+                            return
+                    if row["stage"] == "lf_pending":
+                        await self.purchase_littlefox(row, binding)
+                        row = self.order(order_id)
+                        if not row or row["stage"] in TERMINAL or row["market_status"] == "ROLLED_BACK":
+                            return
+                    if row["stage"] == "lf_polling":
+                        await self.poll_littlefox(row, binding)
                     return
                 if row["stage"] == "new":
                     if row["module"] == "own_rent":
@@ -521,7 +544,7 @@ class Engine:
                 if exc.retry_after:
                     self.db.set("retry:" + order_id, now() + exc.retry_after)
                     return
-                if exc.ambiguous and row["stage"] == "rent_pending":
+                if exc.ambiguous and row["stage"] in {"rent_pending", "lf_pending"}:
                     self.update(order_id, error=exc.code)  # same key and request on the next tick
                     return
                 if not exc.ambiguous and (
@@ -594,6 +617,92 @@ class Engine:
             request_json=json.dumps(request),
             idem_key="playerok:rent:" + row["id"],
         )
+
+    async def prepare_littlefox(self, row, binding):
+        qty = max(1, int(binding.get("quantity") or 1))
+        product_id = binding.get("product_id")
+        if not product_id or binding["max_cost"] <= 0:
+            raise ServiceError("configure_product_and_cost_limit")
+        product = await self.littlefox.product(int(product_id))
+        if not product.get("available") or (
+            not product.get("stock_unlimited") and int(product.get("stock") or 0) < qty
+        ):
+            raise ServiceError("littlefox_out_of_stock")
+        total = total_kopeks(product, qty)
+        self.check_cost(total, binding)
+        me = await self.littlefox.me()
+        if int(me.get("balance_kopeks") or 0) < total:
+            raise ServiceError("littlefox_insufficient_balance")
+        binding = await self.purchase_binding(binding, binding.get("_auto_revenue", row["price"]))
+        self.check_cost(total, binding)
+        current = self.order(row["id"])
+        if not current or current["market_status"] == "ROLLED_BACK" or current["stage"] == "cancelled":
+            return
+        request = {
+            "product_id": int(product_id),
+            "quantity": qty,
+            "max_total_kopeks": int(binding["max_cost"]),
+            "quoted_cost": total,
+        }
+        self.update(
+            row["id"],
+            stage="lf_pending",
+            request_json=json.dumps(request),
+            idem_key="playerok:lf:" + row["id"],
+        )
+
+    async def purchase_littlefox(self, row, binding):
+        request = json.loads(row["request_json"])
+        async with self._lock("lf_product:" + str(request["product_id"])):
+            async with self._purchase_lock:
+                if not await self.debit_allowed(row["id"]):
+                    latest = self.order(row["id"])
+                    if (
+                        latest
+                        and latest["market_status"] == "ROLLED_BACK"
+                        and latest["stage"] not in {"delivered", "historical", "cancelled"}
+                    ):
+                        self.update(row["id"], stage="cancelled")
+                    return
+                result = await self.littlefox.create_order(
+                    request["product_id"],
+                    request["quantity"],
+                    request["max_total_kopeks"],
+                    row["id"],
+                    row["idem_key"],
+                )
+        self._apply_littlefox_result(row, binding, result, request["quoted_cost"])
+
+    async def poll_littlefox(self, row, binding):
+        if not row.get("rental_uid"):
+            self.fail(row["id"], "littlefox_order_missing", review=True)
+            return
+        result = await self.littlefox.get_order(row["rental_uid"])
+        request = json.loads(row["request_json"]) if row.get("request_json") else {}
+        self._apply_littlefox_result(row, binding, result, request.get("quoted_cost", 0))
+
+    def _apply_littlefox_result(self, row, binding, result, fallback_cost):
+        remote_id = str(result.get("id") or "")
+        if remote_id:
+            self.update(row["id"], rental_uid=remote_id)
+        status = str(result.get("status") or "")
+        if status == "delivered":
+            delivery_data = result.get("delivery_data")
+            if not isinstance(delivery_data, str) or not delivery_data.strip():
+                self.fail(row["id"], "littlefox_missing_delivery", review=True)
+                return
+            cost = int(result.get("charged_kopeks") or result.get("total_kopeks") or fallback_cost or 0)
+            self.queue_delivery(row, delivery_data, binding["instruction"], cost)
+            return
+        if status in {"processing", "recovering"}:
+            self.update(row["id"], stage="lf_polling", error=None)
+            self.db.set("retry:" + row["id"], now() + 5)
+            return
+        if status in {"failed", "refunded"}:
+            code = str(result.get("failure_code") or status)
+            self.fail(row["id"], "littlefox_" + code)
+            return
+        self.fail(row["id"], "littlefox_unknown_status", review=True)
 
     @staticmethod
     def check_cost(cost, binding):

@@ -27,6 +27,11 @@ DEFAULTS = {
     "rental_low": 2,
     "alerts_enabled": True,
     "update_notifications": True,
+    "promo_peak_enabled": False,
+    "promo_peak_start": 10,
+    "promo_peak_end": 23,
+    "margin_alert_percent": 10,
+    "webapp_url": "",
     "loyalty_enabled": False,
     "loyalty_every": 5,
     "loyalty_since": 0,
@@ -79,6 +84,7 @@ class Database:
             ("bindings", "fulfillment", "TEXT NOT NULL DEFAULT ''"),
             ("bindings", "pool_item", "TEXT"),
             ("bindings", "margin_min", "INTEGER"),
+            ("bindings", "quantity", "INTEGER NOT NULL DEFAULT 1"),
             ("chats", "panel_seen_at", "REAL NOT NULL DEFAULT 0"),
         ]:
             if column not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:

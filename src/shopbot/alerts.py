@@ -54,10 +54,14 @@ class Alerts:
                 "connection:" + name,
                 not status["ok"],
                 "⚠️ Нет связи с "
-                + {"playerok": "Playerok", "kosell": "KOSell"}.get(name, "поставщиком")
+                + {"playerok": "Playerok", "kosell": "KOSell", "littlefox": "LittleFox"}.get(
+                    name, "поставщиком"
+                )
                 + ". Бот повторяет подключение автоматически. Состояние доступно в разделе «Подключения».",
                 "✅ Подключение "
-                + {"playerok": "Playerok", "kosell": "KOSell"}.get(name, "поставщика")
+                + {"playerok": "Playerok", "kosell": "KOSell", "littlefox": "LittleFox"}.get(
+                    name, "поставщика"
+                )
                 + " восстановлено.",
                 failures=3,
                 successes=2,
@@ -70,7 +74,7 @@ class Alerts:
             if binding["paused"] or self.db.get("paused"):
                 continue
             item_id = binding["item_id"]
-            if binding.get("fulfillment") in {"own_extend", "stars", "smm"}:
+            if binding.get("fulfillment") in {"own_extend", "stars", "smm", "littlefox"}:
                 continue
             if binding["module"] == "stock":
                 self.stock(item_id)

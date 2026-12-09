@@ -113,13 +113,14 @@ class External(RecipientFlow):
 
     def binding(self, item_id):
         row = self.db.one(
-            "SELECT b.*,e.provider_id,e.service_id,e.quantity,e.payment_method,e.domains,"
+            "SELECT b.*,e.provider_id,e.service_id,e.quantity AS ext_quantity,e.payment_method,e.domains,"
             "e.max_native,e.currency FROM bindings b JOIN external_bindings e USING(item_id) "
             "WHERE item_id=?",
             (item_id,),
         )
         if not row:
             raise ValueError("Настройте привязку внешней услуги")
+        row["quantity"] = row.pop("ext_quantity")
         row["domains"] = json.loads(row["domains"])
         return row
 

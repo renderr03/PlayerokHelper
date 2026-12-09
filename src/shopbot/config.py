@@ -23,10 +23,18 @@ class Config:
     visibility_file: Path = Path("secrets/visibility.json")
     project_dir: Path = field(default_factory=Path.cwd)
     updates_enabled: bool = True
+    littlefox_key: str = ""
+    littlefox_url: str = "https://littlefox-api.ru/api/v1"
+    webapp_enabled: bool = False
+    webapp_host: str = "127.0.0.1"
+    webapp_port: int = 8080
+    webapp_url: str = ""
 
     @classmethod
     def load(cls) -> Config:
         load_dotenv(interpolate=False)
+        webapp_url = os.getenv("WEBAPP_URL", "").strip()
+        webapp_flag = os.getenv("WEBAPP_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
         result = cls(
             token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             admins=tuple(int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()),
@@ -38,6 +46,12 @@ class Config:
             timezone=os.getenv("TIMEZONE", "Europe/Moscow"),
             poll_seconds=max(5, int(os.getenv("POLL_SECONDS", "15"))),
             visibility_file=Path(os.getenv("PLAYEROK_VISIBILITY_CONTRACT", "secrets/visibility.json")),
+            littlefox_key=os.getenv("LITTLEFOX_API_KEY", ""),
+            littlefox_url=os.getenv("LITTLEFOX_BASE_URL", "https://littlefox-api.ru/api/v1").rstrip("/"),
+            webapp_enabled=webapp_flag or bool(webapp_url),
+            webapp_host=os.getenv("WEBAPP_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            webapp_port=max(1, min(65535, int(os.getenv("WEBAPP_PORT", "8080")))),
+            webapp_url=webapp_url,
         )
         ZoneInfo(result.timezone)
         return result
