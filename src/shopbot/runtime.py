@@ -32,7 +32,6 @@ from .pulsar_emoji import PulsarEmoji
 from .rates import Rates
 from .rentals import Rentals
 from .telegram_ui import TelegramUI, dispatcher
-from .updater_worker import write
 from .updates import Updates, read_json
 
 TASK_LABELS = {
@@ -277,8 +276,11 @@ class Runtime:
             self.db.set("cleanup_result_seen", result_nonce)
         if now() - self.db.get("last_chat_cleanup", 0) >= 3600:
             cutoff = now() - 30 * 86400
+            audit_cutoff = now() - 90 * 86400
             with self.db.transaction():
                 self.db.execute("DELETE FROM chat_messages WHERE created_at<?", (cutoff,))
+                self.db.execute("DELETE FROM events WHERE processed_at<?", (audit_cutoff,))
+                self.db.execute("DELETE FROM audit WHERE created_at<?", (audit_cutoff,))
                 # Keep deduplication and reconciliation metadata, wipe delivered chat content.
                 self.db.execute(
                     "UPDATE outbox SET ciphertext='' WHERE created_at<? AND ciphertext!='' "
@@ -318,16 +320,21 @@ class Runtime:
                 if isinstance(exc, ServiceError):
                     delay = max(delay, min(3600, exc.retry_after))
                 logging.getLogger("shopbot").error("Worker %s failed: %s", name, type(exc).__name__)
-                self.db.set("worker_health:" + name, {"ok": False, "at": now(), "failures": failures})
-                Alerts(self.engine).observe(
-                    "worker:" + name,
-                    True,
-                    "⚠️ " + TASK_LABELS.get(name, "Магазин") + ": временно недоступно. "
-                    "Бот повторит попытку автоматически. Подробности — в состоянии магазина.",
-                    "✅ " + TASK_LABELS.get(name, "Магазин") + ": работа восстановлена.",
-                    failures=3,
-                    successes=2,
-                )
+                try:
+                    self.db.set("worker_health:" + name, {"ok": False, "at": now(), "failures": failures})
+                    Alerts(self.engine).observe(
+                        "worker:" + name,
+                        True,
+                        "⚠️ " + TASK_LABELS.get(name, "Магазин") + ": временно недоступно. "
+                        "Бот повторит попытку автоматически. Подробности — в состоянии магазина.",
+                        "✅ " + TASK_LABELS.get(name, "Магазин") + ": работа восстановлена.",
+                        failures=3,
+                        successes=2,
+                    )
+                except Exception as inner:
+                    logging.getLogger("shopbot").error(
+                        "Worker %s health update failed: %s", name, type(inner).__name__
+                    )
             await asyncio.sleep(delay)
 
     async def loop(self):
@@ -398,7 +405,21 @@ async def serve(config: Config):
         await bot.get_me()
         worker = asyncio.create_task(runtime.loop())
         health = asyncio.create_task(health_loop(config.project_dir))
+
+        def _stop_on_worker_crash(task):
+            if not task.cancelled() and task.exception() is not None:
+                logging.getLogger("shopbot").critical(
+                    "Runtime worker crashed: %s", type(task.exception()).__name__
+                )
+                try:
+                    asyncio.get_running_loop().create_task(dp.stop_polling())
+                except RuntimeError:
+                    pass
+
+        worker.add_done_callback(_stop_on_worker_crash)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        if worker.done() and not worker.cancelled() and worker.exception() is not None:
+            raise worker.exception()
     finally:
         for task in [worker, health]:
             if task:
@@ -416,6 +437,8 @@ async def serve(config: Config):
 
 
 async def health_loop(directory: Path):
+    from .updater_worker import write
+
     folder = directory / ".updates"
     while True:
         marker = read_json(folder / "maintenance.json", {})

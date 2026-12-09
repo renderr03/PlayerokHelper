@@ -63,6 +63,16 @@ class Loyalty:
             "WHERE c.state='queued' AND b.state='cancelled' AND b.dedup='bonus:'||c.id||':'||c.generation"
         ):
             self.cancel(claim)
+        for claim in self.db.all(
+            "SELECT c.* FROM bonus_claims c JOIN outbox b ON b.purpose='bonus:'||c.id "
+            "WHERE c.state='queued' AND b.state='failed' AND b.dedup='bonus:'||c.id||':'||c.generation"
+        ):
+            self.db.execute("UPDATE bonus_claims SET state='review' WHERE id=?", (claim["id"],))
+            self.db.notify(
+                f"Не удалось отправить подарок по заказу {claim['order_id']}. Проверьте историю и спорные подарки.",
+                f"bonus-review:{claim['id']}:{claim['generation']}",
+                claim["order_id"],
+            )
         if not self.db.get("loyalty_enabled"):
             return
         campaign = self.db.get("loyalty_campaign")

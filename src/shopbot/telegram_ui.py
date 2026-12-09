@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -81,19 +82,37 @@ class AdminOnly(BaseMiddleware):
         self.maintenance = maintenance
 
     async def __call__(self, handler, event, data):
+        chat = (
+            getattr(event.message, "chat", None)
+            if isinstance(event, CallbackQuery)
+            else getattr(event, "chat", None)
+        )
         if not event.from_user or event.from_user.id not in self.admins:
             if isinstance(event, CallbackQuery):
-                await event.answer("Нет доступа", show_alert=True)
+                try:
+                    await event.answer("Нет доступа", show_alert=True)
+                except TelegramBadRequest:
+                    pass
+            return None
+        if chat and getattr(chat, "type", "private") != "private":
+            if isinstance(event, CallbackQuery):
+                try:
+                    await event.answer("Работайте с ботом только в личном чате.", show_alert=True)
+                except TelegramBadRequest:
+                    pass
             return None
         if self.maintenance and self.maintenance.exists():
             text = update_status(self.maintenance.parent.parent)
             result = read_json(self.maintenance.parent / "result.json", {})
             if isinstance(result, dict) and result.get("status") == "manual_required":
                 text = "🛠 Восстановление остановлено. Откройте инструкцию по восстановлению в репозитории PlayerokHelper."
-            if isinstance(event, CallbackQuery):
-                await event.answer(text, show_alert=True)
-            else:
-                await event.answer(text)
+            try:
+                if isinstance(event, CallbackQuery):
+                    await event.answer(text, show_alert=True)
+                else:
+                    await event.answer(text)
+            except TelegramBadRequest:
+                pass
             return None
         return await handler(event, data)
 
@@ -224,14 +243,16 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
             if unavailable
             else "Автоматический контроль включён"
         )
+        fee = self.db.get("fee_percent")
+        fee_note = "" if fee is not None else "\n⚠️ Комиссия Playerok не задана (учитывается 0%)."
         await message.answer(
             "📋 Состояние магазина\n\n"
             f"🔌 Подключение: {self.readiness_label()}\n"
             f"⏸ Пауза: {'да' if status['paused'] else 'нет'}\n\n🛍 Заказов: {status['orders']}\n"
-            f"⏸ Приостановлено заказов: {status['review']}\n✉️ Без ответа о доставке: {status['uncertain']}\n"
+            f"⏸ Приостановлено заказов: {status['attention_orders']}\n✉️ Без ответа о доставке: {status['uncertain']}\n"
             f"Внешних заказов в работе: {status['provider_pending']}\nВнешних заказов на сверке: {status['provider_review']}\n"
             f"Последняя успешная сверка: {self.engine.expiry(self.db.get('last_poll'))}\n\n"
-            f"🔄 {background}",
+            f"🔄 {background}" + fee_note,
             reply_markup=keyboard([("🔌 Подключения", "connect:home"), ("🏠 Главное меню", "menu:home")]),
         )
 
@@ -488,15 +509,20 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         return lines or ["\nИстория появится после первого обновления."]
 
     async def callback(self, query: CallbackQuery, state: FSMContext):
-        await query.answer()
+        try:
+            await query.answer()
+        except TelegramBadRequest:
+            pass
         return await self.navigate(query.message, query.data or "", state)
 
     async def navigate(self, message, data, state):
         panel = panel_context.get()
         route = view_route(data)
         if panel and route:
-            panel.route, panel.parent = route, parent_route(route)
-            panel.persist()
+            panel.route = route
+            if not route.startswith("lot:"):
+                panel.parent = parent_route(route)
+                panel.persist()
         if await state.get_state() in {ConnectionForm.cookie.state, ConnectionForm.user_agent.state}:
             await state.clear()
         if data.startswith("card:"):
@@ -505,8 +531,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 return await message.answer("Это событие больше не доступно. Откройте рабочее окно.")
             route = view_route(data)
             if panel and route:
-                panel.route, panel.parent = route, parent_route(route)
-                panel.persist()
+                panel.route = route
+                if not route.startswith("lot:"):
+                    panel.parent = parent_route(route)
+                    panel.persist()
         if data == "reply_view":
             return await self.view_photo_preview(message, state)
         if not data.startswith("sent_yes:"):
@@ -1102,11 +1130,15 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         )
 
     async def report_settings(self, message):
+        fee = self.db.get("fee_percent")
+        fee_label = f"{fee}%" if fee is not None else "не задана (учитывается 0%)"
         await message.answer(
             "⚙️ Настройки отчёта\n\nЕжедневный отчёт: "
             + ("🟢 включён" if self.db.get("daily_report") else "⚪ выключен")
             + "\n🕒 Время: "
-            + self.db.get("report_time"),
+            + self.db.get("report_time")
+            + "\n💰 Комиссия Playerok: "
+            + fee_label,
             reply_markup=keyboard(
                 [
                     (
@@ -1266,7 +1298,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
         await message.answer(
             "👤 Профиль магазина\n\n"
             f"🎮 Playerok: {profile.get('username', 'не подключён')}\nID: {profile.get('id', '—')}\n\n"
-            f"💰 Баланс Playerok: {profile.get('balance', {}).get('value', '—')} ₽\n"
+            f"💰 Баланс Playerok: {(profile.get('balance') or {}).get('value', '—')} ₽\n"
             f"🎮 KOSell · RUB: {balance.get('balance_rub', '—')} · USD: {balance.get('balance_usd', '—')}\n\n"
             f"🕒 Проверено: {self.engine.expiry(self.db.get('last_profile'))}",
             reply_markup=keyboard(
@@ -1418,23 +1450,27 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                 if len(text) > 1000:
                     raise ValueError()
                 b["instruction"] = "" if text == "-" else text
-                self.db.execute(
-                    "INSERT INTO bindings(item_id,module,title,product_id,hours,max_cost,instruction,fulfillment) "
-                    "VALUES (?,?,?,?,?,?,?,?)",
-                    tuple(
-                        b[k]
-                        for k in (
-                            "item_id",
-                            "module",
-                            "title",
-                            "product_id",
-                            "hours",
-                            "max_cost",
-                            "instruction",
-                            "fulfillment",
-                        )
-                    ),
-                )
+                try:
+                    self.db.execute(
+                        "INSERT INTO bindings(item_id,module,title,product_id,hours,max_cost,instruction,fulfillment) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        tuple(
+                            b[k]
+                            for k in (
+                                "item_id",
+                                "module",
+                                "title",
+                                "product_id",
+                                "hours",
+                                "max_cost",
+                                "instruction",
+                                "fulfillment",
+                            )
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    await state.clear()
+                    return await message.answer("Лот уже привязан. Его настройки доступны в списке лотов.")
                 self.db.set("auto_cost:" + b["item_id"], True)
                 await state.clear()
                 if b.get("fulfillment") == "own_extend":
@@ -1981,6 +2017,9 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI):
                             ],
                         )
                 result = await self.bot.send_message(int(target), text[:4000], reply_markup=markup)
+            notice_key = "ui_last_notice:" + str(target)
+            if int(self.db.get(notice_key, 0) or 0) < result.message_id:
+                self.db.set(notice_key, result.message_id)
             return str(result.message_id)
         except TelegramRetryAfter as exc:
             raise ServiceError("telegram_rate_limit", retry_after=exc.retry_after) from None

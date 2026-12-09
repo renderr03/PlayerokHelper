@@ -253,8 +253,8 @@ class External(RecipientFlow):
             self.db, result, result["_auto_revenue"], self.rate(provider, binding["currency"])
         )
 
-    async def preview(self, binding, destination=None, *, readonly=False):
-        binding = await self.effective_binding(binding)
+    async def preview(self, binding, destination=None, *, readonly=False, price=None):
+        binding = await self.effective_binding(binding, price)
         provider = self.provider(binding["provider_id"])
         if not self.enabled(provider):
             raise ServiceError("provider_not_enabled_or_checked")
@@ -352,7 +352,7 @@ class External(RecipientFlow):
         provider = self.provider(binding["provider_id"])
         destination = destination_for(order["module"], value, binding["domains"])
         before = self.fingerprint(binding, provider)
-        quote = await self.preview(binding, destination)
+        quote = await self.preview(binding, destination, price=order["price"])
         if before != self.fingerprint(self.binding(order["item_id"]), self.provider(provider["id"])):
             raise ValueError("Настройки изменились. Отправьте получателя ещё раз")
         token = uuid.uuid4().hex[:16]
@@ -521,7 +521,7 @@ class External(RecipientFlow):
                 return self.invalidate(row, "provider_settings_changed")
             destination = self.db.decrypt(row["destination"])
             try:
-                fresh_quote = await self.preview(binding, destination)
+                fresh_quote = await self.preview(binding, destination, price=order["price"])
             except ServiceError as exc:
                 if exc.retry_after or exc.code in {
                     "provider_timeout",
@@ -554,12 +554,21 @@ class External(RecipientFlow):
             ):
                 return
             binding = await self.effective_binding(binding, min(order["price"], fresh.price))
-            self.validate_quote(binding, current, fresh_quote)
+            try:
+                self.validate_quote(binding, current, fresh_quote)
+            except ServiceError as exc:
+                if exc.code == "provider_purchase_limit_exceeded":
+                    self.invalidate(row, "provider_preflight_failed")
+                    return
+                raise
             reference = str(uuid.uuid4())
             snapshot = {**binding, "destination": destination, "reference": reference}
             rate = self.rate(current, fresh_quote["currency"])
             cost = self.cost(fresh_quote["amount"], rate)
             with self.db.transaction():
+                latest = self.engine.order(order["id"])
+                if not latest or latest["market_status"] == "ROLLED_BACK" or latest["stage"] == "cancelled":
+                    return
                 changed = self.db.execute(
                     "UPDATE provider_orders SET state='creating',snapshot=?,native_amount=?,currency=?,rub_rate=?,"
                     "cost_rub=?,updated_at=? WHERE order_id=? AND state='ready'",
@@ -758,7 +767,7 @@ class External(RecipientFlow):
             async with self.engine._locks.setdefault(row["order_id"], asyncio.Lock()):
                 try:
                     await self.complete(row["order_id"], json.loads(self.db.decrypt(row["snapshot"])))
-                except ServiceError:
+                except Exception:
                     pass
         for row in self.db.all(
             "SELECT * FROM provider_orders WHERE state='processing' AND next_poll<=? ORDER BY next_poll LIMIT 40",

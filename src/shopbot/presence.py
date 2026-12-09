@@ -106,8 +106,8 @@ class Presence:
         self.last_check = 0
         self.status("connected", online=None, connected_at=now())
 
-    async def receive(self):
-        frame = await self.ws.recv_json(timeout=1)
+    async def receive(self, timeout=1):
+        frame = await self.ws.recv_json(timeout=timeout)
         if (
             not isinstance(frame, dict)
             or not isinstance(frame.get("type"), str)
@@ -134,11 +134,11 @@ class Presence:
                 await market.profile()
             if not self.ws:
                 await self.connect(market)
-            try:
-                frame = await self.receive()
-            except WebSocketTimeout:
-                frame = None
-            if frame:
+            for attempt in range(5):
+                try:
+                    frame = await self.receive(timeout=1 if attempt == 0 else 0.05)
+                except WebSocketTimeout:
+                    break
                 self.last_rx = self.clock()
                 if frame["type"] == "ping":
                     await self.ws.send_json({"type": "pong", "payload": frame.get("payload", {})})
@@ -159,7 +159,15 @@ class Presence:
                 await self.ws.send_json({"type": "ping", "payload": {"nonce": self.nonce}})
                 self.last_ping = self.clock()
             if self.clock() - self.last_check >= 60:
-                result = await market.graphql("userPresence", {"id": market.user_id}, query=QUERY, fresh=True)
+                try:
+                    result = await market.graphql(
+                        "userPresence", {"id": market.user_id}, query=QUERY, fresh=True
+                    )
+                except ServiceError as exc:
+                    if exc.retry_after:
+                        self.last_check = self.clock() - 60 + exc.retry_after
+                        return
+                    raise
                 user = result.get("user")
                 if isinstance(user, dict) and user.get("id") == market.user_id:
                     self.status("connected", online=online_value(user), checked_at=now())

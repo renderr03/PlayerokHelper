@@ -69,17 +69,34 @@ class ReviewsUI:
             text += "\n🔄 Отзывы обновляются в фоне.\n"
         elif self.db.get("reviews_synced"):
             text += "\n🕒 Сверка: " + self.engine.expiry(self.db.get("reviews_synced")) + "\n"
+
+        def mark(label_text, active):
+            return ("• " + label_text) if active else label_text
+
         keys = [
             [
-                ("Все", "reviews:rating:all"),
-                ("1–3 ⭐", "reviews:rating:low"),
-                ("С текстом", "reviews:rating:text"),
+                (mark("Все", selected["rating"] == "all"), "reviews:rating:all"),
+                (mark("1–3 ⭐", selected["rating"] == "low"), "reviews:rating:low"),
+                (mark("С текстом", selected["rating"] == "text"), "reviews:rating:text"),
             ],
-            [("7 дней", "reviews:days:7"), ("30 дней", "reviews:days:30"), ("90 дней", "reviews:days:90")],
+            [
+                (mark("7 дней", selected["days"] == 7), "reviews:days:7"),
+                (mark("30 дней", selected["days"] == 30), "reviews:days:30"),
+                (mark("90 дней", selected["days"] == 90), "reviews:days:90"),
+            ],
         ]
         for row, review in matches[page * 3 : page * 3 + 3]:
-            text += f"\n<b>{row['rating']} ⭐ · {safe(row['buyer_name'], 60)}</b>\n{safe(row['title'], 120)}\n{safe(review.get('text') or 'Без текста', 600)}\n"
-            text += link("Заказ", "deal/" + row["id"]) + " · " + link("Чат", "chats/" + row["chat_id"]) + "\n"
+            entry = (
+                f"\n<b>{row['rating']} ⭐ · {safe(row['buyer_name'], 60)}</b>\n"
+                f"{safe(row['title'], 120)}\n"
+                f"{safe(review.get('text') or 'Без текста', 400)}\n"
+                + link("Заказ", "deal/" + row["id"])
+                + " · "
+                + link("Чат", "chats/" + row["chat_id"])
+                + "\n"
+            )
+            if len(text) + len(entry) <= 3950:
+                text += entry
         if selected["product"]:
             keys.append([("📦 Все товары", "reviews:product:all")])
         else:
@@ -118,12 +135,17 @@ class ReviewsUI:
             "SELECT * FROM order_timeline WHERE order_id=? ORDER BY id DESC LIMIT 30", (order["id"],)
         )
         text = "<b>🕒 История заказа</b>\n\n" + safe(order["title"], 200) + "\n"
+        last_label = None
         for event in events:
+            text_label = label(event["state"])
+            if text_label == last_label:
+                continue
+            last_label = text_label
             text += (
                 "\n"
                 + datetime.fromtimestamp(event["created_at"], self.engine.tz).strftime("%d.%m %H:%M")
                 + " · "
-                + safe(label(event["state"]))
+                + safe(text_label)
             )
         if not events:
             text += "\nИстория этапов появится после следующего изменения заказа."

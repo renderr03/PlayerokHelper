@@ -84,7 +84,10 @@ class RecipientFlow:
             ):
                 return "Актуальное подтверждение не найдено. Пришлите получателя заново и дождитесь сообщения с его данными."
             async with self.engine._locks.setdefault(row["id"], asyncio.Lock()):
-                fresh = await self.engine.fetch_deal(row["id"])
+                try:
+                    fresh = await self.engine.fetch_deal(row["id"])
+                except ServiceError:
+                    return None
                 self.engine.accept(fresh)
                 current = self.db.one("SELECT * FROM provider_orders WHERE order_id=?", (row["id"],))
                 if (
@@ -146,7 +149,10 @@ class RecipientFlow:
         if not value:
             return None
         async with self.engine._locks.setdefault(row["id"], asyncio.Lock()):
-            fresh = await self.engine.fetch_deal(row["id"])
+            try:
+                fresh = await self.engine.fetch_deal(row["id"])
+            except ServiceError:
+                return None
             self.engine.accept(fresh)
             if (
                 fresh.status != "PAID"

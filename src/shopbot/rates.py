@@ -36,9 +36,10 @@ class Rates:
         if not now() - age <= source_at <= now() + 300:
             raise ValueError("Stale rate")
         previous = self.db.get("fx:" + unit) or {}
-        old = Decimal(str(previous.get("value", value)))
-        if not old / 2 <= value <= old * 2:
-            raise ValueError("Rate outlier")
+        if previous.get("value") and now() - float(previous.get("at", 0) or 0) < 7 * 86400:
+            old = Decimal(str(previous["value"]))
+            if not old / 2 <= value <= old * 2:
+                raise ValueError("Rate outlier")
         self.db.set(
             "fx:" + unit,
             {

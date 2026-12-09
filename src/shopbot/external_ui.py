@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 import uuid
 
 from .external import STATE_NAMES, encoded
@@ -193,14 +194,18 @@ class ExternalUI:
         page = max(0, min(page, max(0, (len(rows) - 1) // 20)))
         wizard = context.get("external_wizard") or {}
         selecting = wizard.get("provider_id") == pid and wizard.get("mode") == "smm"
-        keys = (
-            [
-                (r["id"] + " · " + r["name"][:35], f"x:service:{pid}:{r['id']}")
-                for r in rows[page * 20 : (page + 1) * 20]
-            ]
-            if selecting
-            else []
-        )
+        keys = []
+        service_picks = {}
+        if selecting:
+            for idx, r in enumerate(rows[page * 20 : (page + 1) * 20]):
+                cb = f"x:service:{pid}:{r['id']}"
+                if len(cb.encode("utf-8")) > 64:
+                    token = f"~{idx}"
+                    service_picks[token] = r["id"]
+                    cb = f"x:service:{pid}:{token}"
+                keys.append((r["id"] + " · " + r["name"][:35], cb))
+            if service_picks:
+                await state.update_data(service_picks=service_picks)
         lines = [
             f"Каталог {len(rows)} услуг · страница {page + 1}",
             "Показаны услуги с поддерживаемыми параметрами; цена указана за 1000 единиц.",
@@ -221,16 +226,18 @@ class ExternalUI:
     async def external_orders(self, message, mode, page):
         rows = self.db.all(
             "SELECT o.rowid rid,o.id,o.title,p.state FROM orders o JOIN provider_orders p ON p.order_id=o.id "
-            "WHERE o.module=? ORDER BY p.created_at DESC LIMIT 20 OFFSET ?",
+            "WHERE o.module=? ORDER BY p.created_at DESC LIMIT 21 OFFSET ?",
             (mode, max(0, page) * 20),
         )
+        has_next = len(rows) > 20
+        rows = rows[:20]
         keys = [
             (r["title"][:25] + " · " + STATE_NAMES.get(r["state"], r["state"]), f"x:order:{r['rid']}")
             for r in rows
         ]
         if page:
             keys.append(("←", f"x:orders:{mode}:{page - 1}"))
-        if len(rows) == 20:
+        if has_next:
             keys.append(("→", f"x:orders:{mode}:{page + 1}"))
         keys.append(("‹ Назад", "x:home:" + mode))
         await message.answer(
@@ -414,9 +421,10 @@ class ExternalUI:
             wizard = context.get("external_wizard") or {}
             if wizard.get("provider_id") != int(parts[2]):
                 raise ValueError("Откройте выбор услуги заново")
-            if not any(s["id"] == parts[3] for s in self.db.get("provider_catalog:" + parts[2], [])):
+            service_id = context.get("service_picks", {}).get(parts[3], parts[3])
+            if not any(s["id"] == service_id for s in self.db.get("provider_catalog:" + parts[2], [])):
                 raise ValueError("Услуга не найдена")
-            wizard["service_id"] = parts[3]
+            wizard["service_id"] = service_id
             await state.update_data(external_wizard=wizard)
             await self.external_prompt(message, state, "new_quantity", "Количество единиц в одном заказе.")
         elif action == "method":
@@ -437,30 +445,34 @@ class ExternalUI:
             wizard = context.get("external_wizard") or {}
             if wizard.get("token") != parts[2]:
                 raise ValueError("Предпросмотр устарел")
-            with self.db.transaction():
-                self.db.execute(
-                    "INSERT INTO bindings(item_id,title,module,fulfillment,max_cost,instruction,paused) VALUES (?,?,'stock',?,?,?,0)",
-                    (
-                        wizard["item_id"],
-                        wizard["title"],
-                        wizard["mode"],
-                        wizard["max_cost"],
-                        wizard["instruction"],
-                    ),
-                )
-                self.db.execute(
-                    "INSERT INTO external_bindings VALUES (?,?,?,?,?,?,?,?)",
-                    (
-                        wizard["item_id"],
-                        wizard["provider_id"],
-                        wizard.get("service_id", ""),
-                        wizard["quantity"],
-                        wizard.get("payment_method", "balance"),
-                        encoded(wizard.get("domains", [])),
-                        wizard["max_native"],
-                        wizard["currency"],
-                    ),
-                )
+            try:
+                with self.db.transaction():
+                    self.db.execute(
+                        "INSERT INTO bindings(item_id,title,module,fulfillment,max_cost,instruction,paused) VALUES (?,?,'stock',?,?,?,0)",
+                        (
+                            wizard["item_id"],
+                            wizard["title"],
+                            wizard["mode"],
+                            wizard["max_cost"],
+                            wizard["instruction"],
+                        ),
+                    )
+                    self.db.execute(
+                        "INSERT INTO external_bindings VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            wizard["item_id"],
+                            wizard["provider_id"],
+                            wizard.get("service_id", ""),
+                            wizard["quantity"],
+                            wizard.get("payment_method", "balance"),
+                            encoded(wizard.get("domains", [])),
+                            wizard["max_native"],
+                            wizard["currency"],
+                        ),
+                    )
+            except sqlite3.IntegrityError:
+                await state.clear()
+                return await message.answer("Этот товар уже привязан. Откройте его в каталоге товаров.")
             await state.clear()
             await message.answer("✅ Товар сохранён\n\n⚡ Автовыдача работает автоматически после оплаты.")
             await self.external_lot(message, wizard["item_id"])
@@ -705,9 +717,12 @@ class ExternalUI:
                     for r in self.db.all("SELECT * FROM providers ORDER BY id")
                     if (r["preset"] == "split") == (wizard["mode"] == "stars")
                 ]
+                choices = [(r["title"], f"x:choose:{r['id']}") for r in rows]
+                if not choices:
+                    choices = [("➕ Подключить поставщика", "x:help:" + wizard["mode"])]
                 return await message.answer(
                     "Выберите настроенного поставщика. Если список пуст, сначала подключите его в меню плагина.",
-                    reply_markup=buttons([(r["title"], f"x:choose:{r['id']}") for r in rows]),
+                    reply_markup=buttons(choices),
                 )
             if key == "new_quantity":
                 wizard["quantity"] = int(text)

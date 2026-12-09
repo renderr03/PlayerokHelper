@@ -140,7 +140,7 @@ class FakeKOSell:
     async def extension_quote(self, uid, hours):
         return {"total_rub": 5}
 
-    async def extend(self, uid, hours):
+    async def extend(self, uid, hours, currency="RUB", *, key=None):
         self.extensions += 1
         self.expiry += hours * 3600
         if self.lost_extend:

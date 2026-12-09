@@ -86,7 +86,11 @@ def parent_route(route):
         return "menu:analytics"
     if route.startswith("v6:price:"):
         return "product:details:" + route.rsplit(":", 1)[1]
-    if route.startswith("lot:") or route.startswith(("v6:template", "v6:price")):
+    if route.startswith("v6:template:"):
+        return "v6:templates"
+    if route == "v6:templates" or route.startswith("v6:templates:"):
+        return "bindings:all"
+    if route.startswith("lot:") or route.startswith("v6:price") or route.startswith("product:"):
         return "bindings:all"
     if route.startswith(("order:", "orderbinding:")):
         return "orders:0"

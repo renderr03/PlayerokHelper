@@ -206,9 +206,12 @@ class MediaUI:
         if count:
             keys.append([("📷 Посмотреть фото", "reply_view")])
         keys.append([("✖️ Отмена", "ui:cancel")])
+        body = safe(text, 3500)
+        if len(body) > 3500:
+            body = safe(text, 800)
         return await message.answer(
             "<b>✉️ Предпросмотр ответа</b>\n\n"
-            + safe(text, 3500)
+            + body
             + (f"\n\n📷 Фотографий: {count} / 10" if count else "")
             + "\n\nМожно добавить фото или изменить текст. Затем нажмите «Отправить».",
             parse_mode="HTML",

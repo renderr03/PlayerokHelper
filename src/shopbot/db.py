@@ -69,6 +69,7 @@ class Database:
         self.path = path
         self.cipher = Fernet(key.encode())
         self.conn = sqlite3.connect(path, isolation_level=None)
+        self._tx_depth = 0
         self.conn.row_factory = sqlite3.Row
         self.conn.create_function("casefold", 1, lambda value: (value or "").casefold(), deterministic=True)
         self.conn.executescript(files("shopbot").joinpath("schema.sql").read_text())
@@ -117,14 +118,21 @@ class Database:
 
     @contextmanager
     def transaction(self):
-        self.execute("BEGIN IMMEDIATE")
+        nested = self._tx_depth > 0 or self.conn.in_transaction
+        savepoint = f"sp_{self._tx_depth}"
+        self.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
+        self._tx_depth += 1
         try:
             yield
         except BaseException:
-            self.execute("ROLLBACK")
+            self._tx_depth -= 1
+            self.execute(f"ROLLBACK TO SAVEPOINT {savepoint}" if nested else "ROLLBACK")
+            if nested:
+                self.execute(f"RELEASE SAVEPOINT {savepoint}")
             raise
         else:
-            self.execute("COMMIT")
+            self._tx_depth -= 1
+            self.execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
 
     def get(self, key: str, default=None):
         row = self.one("SELECT value FROM settings WHERE key=?", (key,))

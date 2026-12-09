@@ -396,7 +396,7 @@ async def test_usd_extension_uses_selected_wallet_once(app):
 
     calls = []
 
-    async def extend(uid, hours, currency="RUB"):
+    async def extend(uid, hours, currency="RUB", *, key=None):
         calls.append(currency)
         return {"success": True, "currency": "USD", "price_paid": "0.05", "new_expires_at": utc(now() + 7200)}
 
@@ -491,7 +491,7 @@ async def test_lost_usd_extension_requires_review_without_repeating(app):
 
     calls = []
 
-    async def extend(uid, hours, currency="RUB"):
+    async def extend(uid, hours, currency="RUB", *, key=None):
         calls.append(currency)
         raise ServiceError("kosell_network", ambiguous=True)
 

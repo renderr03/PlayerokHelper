@@ -10,6 +10,10 @@ async def product_card(ui, message, item_id, section=None):
     ui.engine.refresh_delivery_hold(item_id)
     row = ui.db.one("SELECT rowid rid,* FROM bindings WHERE item_id=?", (item_id,))
     if not row:
+        panel = context.get()
+        if panel:
+            panel.parent = "bindings:all"
+            panel.persist()
         return await message.answer("📦 Товар больше не доступен. Откройте каталог товаров.")
     rid, mode = row["rid"], row["fulfillment"] or row["module"]
     external = mode in {"stars", "smm"}
@@ -20,7 +24,7 @@ async def product_card(ui, message, item_id, section=None):
         section = route[1] if len(route) == 3 and route[0] == "product" and route[2] == str(rid) else "home"
     if section not in {"home", "delivery", "promotion", "details"}:
         raise ValueError("Раздел товара больше не доступен")
-    parent = (
+    default_parent = (
         "x:catalog:" + mode
         if external
         else "own:lots"
@@ -29,6 +33,15 @@ async def product_card(ui, message, item_id, section=None):
         if mode in {"kosell", "extend"}
         else "bindings:all"
     )
+    catalog_parents = {"bindings:all", "x:catalog:stars", "x:catalog:smm", "kosell:lots", "own:lots"}
+    parent = default_parent
+    if panel and section == "home":
+        state_data = await panel.state.get_data()
+        if panel.parent in catalog_parents:
+            parent = panel.parent
+            await panel.state.update_data(_lot_parent=parent)
+        elif state_data.get("_lot_parent") in catalog_parents:
+            parent = state_data["_lot_parent"]
     if panel:
         panel.route = "lot:" + item_id if section == "home" else f"product:{section}:{rid}"
         panel.parent = parent if section == "home" else "lot:" + item_id

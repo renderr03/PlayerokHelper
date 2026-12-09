@@ -105,6 +105,20 @@ class PanelNavigation(BaseMiddleware):
             # active panel. Notification actions use their own card: namespace.
             if anchor is None or message.message_id >= anchor.message_id:
                 anchor = message
+        if (
+            isinstance(event, Message)
+            and (message.text or "").startswith("/")
+            and anchor is not None
+            and self.db is not None
+        ):
+            last_notice = int(self.db.get("ui_last_notice:" + str(message.chat.id), 0) or 0)
+            newer = last_notice > anchor.message_id or self.db.one(
+                "SELECT 1 FROM outbox WHERE channel='telegram' AND target=? "
+                "AND remote_id IS NOT NULL AND CAST(remote_id AS INTEGER)>? LIMIT 1",
+                (str(message.chat.id), anchor.message_id),
+            )
+            if newer:
+                anchor = None
         old_state, old_data = await state.get_state(), deepcopy(await state.get_data())
         action = (event.data or "") if isinstance(event, CallbackQuery) else ""
         route = view_route(action) or view_route(saved.get("route", "")) or "menu:home"

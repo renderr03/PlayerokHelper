@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -50,10 +51,15 @@ class KOSell:
                     continue
                 raise ServiceError("kosell_network", ambiguous=not read) from None
             if response.status_code == 429:
+                raw = response.headers.get("Retry-After", "30")
                 try:
-                    retry = max(1, int(response.headers.get("Retry-After", "30")))
+                    retry = max(1, int(raw))
                 except ValueError:
-                    retry = 30
+                    try:
+                        retry = max(1, int(parsedate_to_datetime(raw).timestamp() - time.time()))
+                    except (ValueError, TypeError, OverflowError):
+                        retry = 30
+                retry = min(3600, retry)
                 self._not_before = time.time() + retry
                 raise ServiceError("kosell_rate_limit", retry_after=retry)
             if response.status_code >= 500:
@@ -100,7 +106,7 @@ class KOSell:
             "POST", "/api/v1/rental/calculate-extend-price", {"rental_uid": uid, "hours": hours}, read=True
         )
 
-    async def extend(self, uid: str, hours: int, currency="RUB"):
+    async def extend(self, uid: str, hours: int, currency="RUB", *, key: str | None = None):
         return await self.request(
-            "POST", f"/api/v1/rental/{uid}/extend", {"hours": hours, "currency": currency}
+            "POST", f"/api/v1/rental/{uid}/extend", {"hours": hours, "currency": currency}, key=key
         )

@@ -33,6 +33,16 @@ def buttons(rows):
     )
 
 
+def _short_label(text, limit=32):
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut and cut.rfind(" ") >= limit // 2:
+        cut = cut[: cut.rfind(" ")]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
 class SellerUI:
     async def own_home(self, message):
         counts = {
@@ -207,7 +217,8 @@ class SellerUI:
             ) + row["item_id"]
             line = [
                 InlineKeyboardButton(
-                    text=("⏸ " if row["paused"] else "📦 ") + (row["title"][:32] or row["item_id"][:16]),
+                    text=("⏸ " if row["paused"] else "📦 ")
+                    + (_short_label(row["title"], 30) or row["item_id"][:16]),
                     callback_data=callback,
                 )
             ]
@@ -438,13 +449,15 @@ class SellerUI:
         if not row:
             return
         rows = self.db.all(
-            "SELECT rowid AS rid,* FROM bindings WHERE fulfillment='own_rent' ORDER BY item_id LIMIT 20 OFFSET ?",
+            "SELECT rowid AS rid,* FROM bindings WHERE fulfillment='own_rent' ORDER BY item_id LIMIT 21 OFFSET ?",
             (max(0, page) * 20,),
         )
-        keys = [(r["title"][:35] or r["item_id"], f"s:link-pool:{rid}:{r['rid']}") for r in rows]
+        has_next = len(rows) > 20
+        rows = rows[:20]
+        keys = [(_short_label(r["title"], 35) or r["item_id"], f"s:link-pool:{rid}:{r['rid']}") for r in rows]
         if page:
             keys.append(("←", f"s:pool-target:{rid}:{page - 1}"))
-        if len(rows) == 20:
+        if has_next:
             keys.append(("→", f"s:pool-target:{rid}:{page + 1}"))
         if not rows:
             keys.append(("➕ Добавить аренду", "own:new:own_rent"))
@@ -700,16 +713,18 @@ class SellerUI:
             claims = self.db.all(
                 "SELECT c.id,c.order_id FROM bonus_claims c JOIN outbox b ON b.purpose='bonus:'||c.id "
                 "WHERE c.state IN ('queued','review') AND b.state IN ('uncertain','failed') "
-                "AND b.dedup='bonus:'||c.id||':'||c.generation ORDER BY c.id LIMIT 20 OFFSET ?",
+                "AND b.dedup='bonus:'||c.id||':'||c.generation ORDER BY c.id LIMIT 21 OFFSET ?",
                 (page * 20,),
             )
+            has_next = len(claims) > 20
+            claims = claims[:20]
             keys = [
                 (f"Подарок #{r['id']} · заказ {r['order_id'][:20]}", "s:bonus-claim:" + str(r["id"]))
                 for r in claims
             ]
             if page:
                 keys.append(("←", f"s:bonus-review:{page - 1}"))
-            if len(claims) == 20:
+            if has_next:
                 keys.append(("→", f"s:bonus-review:{page + 1}"))
             await message.answer(
                 "Сверьте историю чата перед подтверждением результата.",

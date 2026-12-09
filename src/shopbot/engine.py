@@ -34,6 +34,14 @@ class Engine:
         self.external = External(self)
         self.automatic_delivery_defaults()
 
+    def _lock(self, key: str) -> asyncio.Lock:
+        if len(self._locks) > 512:
+            for k in [name for name, lock in self._locks.items() if not lock.locked()]:
+                del self._locks[k]
+                if len(self._locks) <= 256:
+                    break
+        return self._locks.setdefault(key, asyncio.Lock())
+
     def automatic_delivery_defaults(self):
         if self.db.get("automatic_delivery_v068"):
             return
@@ -398,7 +406,7 @@ class Engine:
         )
 
     async def process(self, order_id: str):
-        lock = self._locks.setdefault(order_id, asyncio.Lock())
+        lock = self._lock(order_id)
         async with lock:
             row = self.order(order_id)
             if (
@@ -492,9 +500,13 @@ class Engine:
                     else:
                         await self.prepare_rent(row, binding)
                         row = self.order(order_id)
+                        if not row or row["stage"] in TERMINAL or row["market_status"] == "ROLLED_BACK":
+                            return
                 if row["stage"] == "rent_pending":
                     await self.purchase(row)
                     row = self.order(order_id)
+                    if not row or row["stage"] in TERMINAL or row["market_status"] == "ROLLED_BACK":
+                        return
                 if row["stage"] == "preparing":
                     await self.prepare_delivery(row, binding)
                 elif row["stage"] == "extension_ready":
@@ -532,7 +544,13 @@ class Engine:
         if not stock:
             self.fail(row["id"], "stock_empty")
             return
-        self.queue_delivery(row, self.db.decrypt(stock["ciphertext"]), binding["instruction"], stock["cost"])
+        payload = self.db.decrypt(stock["ciphertext"])
+        if not self.queue_delivery(row, payload, binding["instruction"], stock["cost"]):
+            self.db.execute(
+                "UPDATE stock SET state='free',order_id=NULL WHERE id=? AND order_id=? AND state='reserved'",
+                (stock["id"], row["id"]),
+            )
+            return
         Alerts(self).stock(row["item_id"])
 
     async def prepare_rent(self, row, binding):
@@ -567,6 +585,9 @@ class Engine:
             "max_cost": binding["max_cost"],
             "rub_rate": str(rate(quote)) if currency == "USD" else None,
         }
+        current = self.order(row["id"])
+        if not current or current["market_status"] == "ROLLED_BACK" or current["stage"] == "cancelled":
+            return
         self.update(
             row["id"],
             stage="rent_pending",
@@ -583,6 +604,13 @@ class Engine:
         request = json.loads(row["request_json"])
         async with self._purchase_lock:
             if not await self.debit_allowed(row["id"]):
+                latest = self.order(row["id"])
+                if (
+                    latest
+                    and latest["market_status"] == "ROLLED_BACK"
+                    and latest["stage"] not in {"delivered", "historical", "cancelled"}
+                ):
+                    self.update(row["id"], stage="cancelled")
                 return
             result = await self.kosell.rent(request["body"], row["idem_key"])
         # Keep a returned provider ID even when financial/expiry fields need
@@ -655,7 +683,7 @@ class Engine:
             text += "\n\n" + instruction
         if len(text) > 3900:
             self.fail(row["id"], "delivery_text_too_long", review=True)
-            return
+            return False
         with self.db.transaction():
             self.db.enqueue(
                 "playerok",
@@ -666,6 +694,7 @@ class Engine:
                 purpose="delivery",
             )
             self.update(row["id"], stage="sending", cost=cost)
+        return True
 
     def owned_rental(self, buyer_id, reference):
         return self.db.one(
@@ -686,7 +715,7 @@ class Engine:
         if target["product_id"] != binding["product_id"]:
             self.fail(row["id"], "extension_product_mismatch")
             return
-        lock = self._locks.setdefault("rental:" + target["rental_uid"], asyncio.Lock())
+        lock = self._lock("rental:" + target["rental_uid"])
         async with lock:
             quote = await self.kosell.extension_quote(target["rental_uid"], binding["hours"])
             cost = rub(quote["total_rub"])
@@ -708,11 +737,14 @@ class Engine:
                 "quoted_cost": cost,
             }
             self.update(row["id"], stage="extending", request_json=json.dumps(request))
+            idem_key = "playerok:extend:" + row["id"]
             try:
                 result = (
-                    await self.kosell.extend(target["rental_uid"], binding["hours"], currency="USD")
+                    await self.kosell.extend(
+                        target["rental_uid"], binding["hours"], currency="USD", key=idem_key
+                    )
                     if currency == "USD"
-                    else await self.kosell.extend(target["rental_uid"], binding["hours"])
+                    else await self.kosell.extend(target["rental_uid"], binding["hours"], key=idem_key)
                 )
                 if not result.get("success") or result.get("currency") != currency:
                     self.fail(row["id"], "extension_result_requires_review", review=True)
@@ -722,6 +754,10 @@ class Engine:
                     self.db, row["id"], currency, result["price_paid"], request.get("rub_rate")
                 )
             except ServiceError as exc:
+                if exc.retry_after and not exc.ambiguous:
+                    self.update(row["id"], stage="extension_ready", error=exc.code)
+                    self.db.set("retry:" + row["id"], now() + exc.retry_after)
+                    return
                 self.fail(row["id"], exc.code, review=exc.ambiguous)
                 return
             with self.db.transaction():
@@ -740,10 +776,14 @@ class Engine:
                 )
 
     def queue_delivery_without_transaction(self, row, text, cost):
+        full = f"Заказ {row['id']}\n{text}"
+        if len(full) > 3900:
+            self.fail(row["id"], "delivery_text_too_long", review=True)
+            return
         self.db.enqueue(
             "playerok",
             row["chat_id"],
-            f"Заказ {row['id']}\n{text}",
+            full,
             f"delivery:{row['id']}",
             order_id=row["id"],
             purpose="delivery",
@@ -792,9 +832,18 @@ class Engine:
                 "WHERE o.stage='sending' AND b.state='sent' AND b.purpose='delivery'"
             ):
                 await self.finish_delivery(order["id"])
+            for order in self.db.all(
+                "SELECT o.id, b.error FROM orders o JOIN outbox b ON b.order_id=o.id "
+                "WHERE o.stage='sending' AND b.state='failed' AND b.purpose='delivery' "
+                "AND NOT EXISTS (SELECT 1 FROM outbox b2 WHERE b2.order_id=o.id AND b2.purpose='delivery' "
+                "AND b2.state IN ('pending','sending','uncertain','sent'))"
+            ):
+                self.fail(order["id"], order["error"] or "delivery_failed", review=True)
             # Orphaned sends after restart are uncertain; never blindly replay.
             for row in self.db.all("SELECT * FROM outbox WHERE state='uncertain' AND channel='playerok'"):
                 if not self.db.get("live_enabled", False):
+                    continue
+                if self.db.get("uncertain_next:" + str(row["id"]), 0) > now():
                     continue
                 text = self.db.decrypt(row["ciphertext"])
                 try:
@@ -818,6 +867,8 @@ class Engine:
                     None,
                 )
                 if found:
+                    self.db.set("uncertain_next:" + str(row["id"]), None)
+                    self.db.set("uncertain_tries:" + str(row["id"]), None)
                     self.db.execute(
                         "UPDATE outbox SET state='sent',remote_id=? WHERE id=?", (found.id, row["id"])
                     )
@@ -829,6 +880,11 @@ class Engine:
                         await self.finish_delivery(row["order_id"])
                     if row["purpose"] == "manual_reply":
                         self.record_manual_reply(row, found.id, found.created_at)
+                else:
+                    tries = int(self.db.get("uncertain_tries:" + str(row["id"]), 0)) + 1
+                    self.db.set("uncertain_tries:" + str(row["id"]), tries)
+                    delay = min(300, 5 * (2 ** min(tries - 1, 6)))
+                    self.db.set("uncertain_next:" + str(row["id"]), now() + delay)
         for row in self.db.all(
             "SELECT * FROM outbox WHERE channel=? AND state='pending' AND not_before<=? "
             "AND (? OR purpose='manual_reply') ORDER BY id LIMIT 40",
@@ -1147,6 +1203,15 @@ class Engine:
         ):
             self.fail(row["id"], "rental_expired_before_delivery", review=True)
         self.db.execute("UPDATE outbox SET state='uncertain' WHERE state='sending'")
+        for row in self.db.all(
+            "SELECT o.id, b.error FROM orders o JOIN outbox b ON b.order_id=o.id "
+            "WHERE o.stage='sending' AND b.state='failed' AND b.purpose='delivery' "
+            "AND NOT EXISTS (SELECT 1 FROM outbox b2 WHERE b2.order_id=o.id AND b2.purpose='delivery' "
+            "AND b2.state IN ('pending','sending','uncertain','sent'))"
+        ):
+            self.fail(row["id"], row["error"] or "delivery_failed", review=True)
+        for row in self.db.all("SELECT id FROM orders WHERE stage='creating_delivery'"):
+            self.fail(row["id"], "unexpected_delivery_stage", review=True)
         for row in self.db.all("SELECT id FROM orders WHERE stage='extending'"):
             self.fail(row["id"], "extension_interrupted_check_provider", review=True)
         for row in self.db.all("SELECT id,item_id FROM listing_actions WHERE state='executing'"):
@@ -1170,6 +1235,9 @@ class Engine:
             )["n"],
             "orders": self.db.one("SELECT count(*) n FROM orders")["n"],
             "review": self.db.one("SELECT count(*) n FROM orders WHERE stage='review'")["n"],
+            "attention_orders": self.db.one(
+                "SELECT count(*) n FROM orders WHERE stage IN ('review','failed') OR problem=1"
+            )["n"],
             "uncertain": self.db.one(
                 "SELECT count(*) n FROM outbox WHERE channel='playerok' AND state='uncertain'"
             )["n"],

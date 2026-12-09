@@ -264,17 +264,18 @@ class ProviderClient:
                     elif state == "completed":
                         state = "processing"
                     elif state in {
-                        "failed",
-                        "cancelled",
-                        "reversed",
-                        "chargeback",
-                        "wrong_amount",
-                        "freezed",
-                        "stale",
+                        "pending",
+                        "waiting",
+                        "processing",
+                        "created",
+                        "paid",
+                        "in_progress",
+                        "confirming",
+                        "waiting_payment",
                     }:
-                        state = "review"
-                    else:
                         state = "processing"
+                    else:
+                        state = "review"
                     return {
                         "state": state,
                         "amount": str(amount(payment["amount"])),
@@ -300,7 +301,10 @@ class ProviderClient:
             mapping.update({"awaiting": "processing", "fail": "review"})
         state = mapping.get(str(data["status"]).casefold(), "review")
         cost, unit = amount(data["charge"]), currency(data["currency"])
-        remains = int(data["remains"])
+        remains_dec = Decimal(str(data["remains"]))
+        if not remains_dec.is_finite() or remains_dec != remains_dec.to_integral_value():
+            raise ServiceError("provider_invalid_remains")
+        remains = int(remains_dec)
         if not 0 <= remains <= snapshot["quantity"]:
             raise ServiceError("provider_invalid_remains")
         if state == "completed" and remains:

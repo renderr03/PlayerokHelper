@@ -6,6 +6,7 @@ import json
 import re
 import time
 import uuid
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -23,6 +24,7 @@ CONTRACT_NAMES = {
     "userChats": "user-chats",
     "chatMessages": "chat-messages",
     "createChatMessage": "create-chat-message",
+    "uploadChatImageIntoTemporaryStore": "upload-chat-image-into-temporary-store",
     "item": "item",
     "items": "items",
     "itemPriorityStatuses": "item-priority-statuses",
@@ -30,6 +32,12 @@ CONTRACT_NAMES = {
     "increaseItemPriorityStatus": "increase-item-priority-status",
     "updateDeal": "update-deal",
 }
+
+
+@lru_cache(maxsize=32)
+def _contract_query(name: str) -> str:
+    return files("shopbot").joinpath(f"contracts/{name}.graphql").read_text()
+
 
 # Routes documented by th1ks/PlayerokAPI, methods/items.py and common/endpoints.py.
 # Runtime readiness still requires an observed roundtrip on this seller's account.
@@ -127,7 +135,7 @@ class Playerok:
     async def _graphql(self, operation: str, variables=None, *, query=None, mutation=False, fresh=False):
         if query is None:
             name = CONTRACT_NAMES[operation]
-            query = files("shopbot").joinpath(f"contracts/{name}.graphql").read_text()
+            query = _contract_query(name)
         payload = {"operationName": operation, "query": query, "variables": variables or {}}
         extensions = {
             "persistedQuery": {"version": 1, "sha256Hash": hashlib.sha256(query.encode()).hexdigest()}
@@ -210,13 +218,15 @@ class Playerok:
                 else set()
             )
             code = "playerok_graphql_error"
+            ambiguous = mutation
             if codes.intersection({"UNAUTHENTICATED", "UNAUTHORIZED"}):
                 code = "playerok_auth_required"
+                ambiguous = False
             elif "FORBIDDEN" in codes:
                 code = "playerok_access_denied"
             elif "GRAPHQL_VALIDATION_FAILED" in codes:
                 code = "playerok_query_rejected"
-            raise ServiceError(code, ambiguous=mutation)
+            raise ServiceError(code, ambiguous=ambiguous)
         return body["data"]
 
     async def profile(self):
@@ -408,9 +418,7 @@ class Playerok:
                 yield row
 
     async def upload_image(self, chat_id, data):
-        query = (
-            files("shopbot").joinpath("contracts/upload-chat-image-into-temporary-store.graphql").read_text()
-        )
+        query = _contract_query("upload-chat-image-into-temporary-store")
         payload = {
             "operationName": "uploadChatImageIntoTemporaryStore",
             "query": query,
@@ -420,12 +428,31 @@ class Playerok:
             },
         }
         async with self._requests:
+            if time.time() < self._not_before:
+                raise ServiceError(
+                    "playerok_rate_limit", retry_after=max(1, int(self._not_before - time.time()) + 1)
+                )
             try:
                 response = await self.client.post(
                     "/graphql",
                     data={"operations": json.dumps(payload), "map": '{"1":["variables.file"]}'},
                     files={"1": ("image.jpg", data, "image/jpeg")},
                 )
+            except httpx.TransportError:
+                raise ServiceError("playerok_network") from None
+            if response.status_code == 429:
+                try:
+                    delay = max(1, min(3600, int(response.headers.get("Retry-After", "30"))))
+                except ValueError:
+                    delay = 30
+                self._not_before = time.time() + delay
+                raise ServiceError("playerok_rate_limit", retry_after=delay)
+            if response.status_code == 403:
+                from .access import security_page
+
+                if security_page(response):
+                    raise ServiceError("playerok_security_check")
+            try:
                 response.raise_for_status()
                 body = response.json()
                 remote = body["data"]["uploadChatImageIntoTemporaryStore"]["id"]
@@ -540,14 +567,27 @@ class Playerok:
             import uuid
 
             safe_id = str(uuid.UUID(item_id))
-            try:
-                response = await self.client.post(part["path"].replace("{item_id}", safe_id))
-            except httpx.TransportError:
-                raise ServiceError("playerok_visibility_network", ambiguous=True) from None
-            if not response.is_success:
-                raise ServiceError(
-                    f"playerok_visibility_http_{response.status_code}", ambiguous=response.status_code >= 500
-                )
+            async with self._requests:
+                if time.time() < self._not_before:
+                    raise ServiceError(
+                        "playerok_rate_limit", retry_after=max(1, int(self._not_before - time.time()) + 1)
+                    )
+                try:
+                    response = await self.client.post(part["path"].replace("{item_id}", safe_id))
+                except httpx.TransportError:
+                    raise ServiceError("playerok_visibility_network", ambiguous=True) from None
+                if response.status_code == 429:
+                    try:
+                        delay = max(1, min(3600, int(response.headers.get("Retry-After", "30"))))
+                    except ValueError:
+                        delay = 30
+                    self._not_before = time.time() + delay
+                    raise ServiceError("playerok_rate_limit", retry_after=delay)
+                if not response.is_success:
+                    raise ServiceError(
+                        f"playerok_visibility_http_{response.status_code}",
+                        ambiguous=response.status_code >= 500,
+                    )
             if response.content:
                 try:
                     result = response.json()

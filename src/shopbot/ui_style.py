@@ -35,7 +35,17 @@ def panel_html(value, *, limit=3900):
     if first.startswith(("Нахожу", "Проверяю", "Загружаю")):
         icon = "⏳"
     title = first if has_icon(first) else icon + " " + first
-    return "<b>" + escape(title) + "</b>" + ("\n\n" + escape(rest.lstrip()) if rest.strip() else "")
+    header = "<b>" + escape(title) + "</b>"
+    body_text = rest.lstrip()
+    if not body_text.strip():
+        return header
+    max_body = max(128, limit - len(header))
+    escaped_body = escape(body_text)
+    if len(escaped_body) > max_body:
+        while len(escaped_body) > max_body and body_text:
+            body_text = clip(body_text, max(64, len(body_text) - (len(escaped_body) - max_body) - 16))
+            escaped_body = escape(body_text)
+    return header + "\n\n" + escaped_body
 
 
 def styled_keyboard(markup):

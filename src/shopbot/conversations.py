@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import datetime
@@ -373,9 +374,25 @@ class Conversations:
             (message.user_id, rental["module"], rental["product_id"], rental["module"], rental["item_id"]),
         )
         if waiting:
-            self.engine.update(waiting[0]["id"], target_order_id=rental["id"], stage="extension_ready")
-            await self.engine.process(waiting[0]["id"])
-            self.reply(message, "Аренда выбрана для оплаченного продления.")
+            target_order_id = waiting[0]["id"]
+            async with self.engine._locks.setdefault(target_order_id, asyncio.Lock()):
+                current = self.engine.order(target_order_id)
+                if (
+                    not current
+                    or current["stage"] != "wait_selection"
+                    or current["market_status"] == "ROLLED_BACK"
+                ):
+                    self.reply(message, "Заказ продления уже обновлён. Проверьте актуальный статус.")
+                    return
+                self.engine.update(target_order_id, target_order_id=rental["id"], stage="extension_ready")
+            await self.engine.process(target_order_id)
+            updated = self.engine.order(target_order_id)
+            if updated and updated["stage"] in {"failed", "review", "cancelled"}:
+                self.reply(
+                    message, "Запрос на продление принят на проверку. Напишите !оператор при вопросах."
+                )
+            else:
+                self.reply(message, "Аренда выбрана для оплаченного продления.")
         else:
             self.db.execute(
                 "INSERT OR REPLACE INTO selections VALUES (?,?,?)",

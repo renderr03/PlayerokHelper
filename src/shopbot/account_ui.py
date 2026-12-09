@@ -142,7 +142,7 @@ class AccountUI:
                     ),
                     ("🎮 Подключить KOSell", "connect:key:kosell"),
                     ("⭐ Подключить Split", "connect:key:split"),
-                    ("Подключить SMM-панель", "connect:smm"),
+                    ("💜 Подключить SMM-панель", "connect:smm"),
                     ("‹ Назад", "menu:account"),
                 ]
             ),
@@ -284,6 +284,8 @@ class AccountUI:
                     if preset == "kosell"
                     and panel_context.get()
                     and panel_context.get().parent == "kosell:home"
+                    else "connect:smm"
+                    if panel_context.get() and panel_context.get().parent == "connect:smm"
                     else "connect:home"
                 ),
             )

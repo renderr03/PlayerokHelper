@@ -103,7 +103,14 @@ class Rentals:
                         "UPDATE outbox SET state='cancelled' WHERE order_id=? AND purpose='delivery' AND state='pending'",
                         (order_id,),
                     ).rowcount
-                    if cancelled and row["market_status"] != "ROLLED_BACK":
+                    if row["market_status"] != "ROLLED_BACK" and (
+                        cancelled
+                        or (self.engine.order(order_id) or {}).get("stage") == "sending"
+                        and self.db.one(
+                            "SELECT 1 FROM outbox WHERE order_id=? AND purpose='delivery' AND state='failed' LIMIT 1",
+                            (order_id,),
+                        )
+                    ):
                         self.engine.fail(order_id, "rental_expired_before_delivery", review=True)
                     self.db.notify(
                         f"Собственный аккаунт #{row['id']}: аренда {order_id} завершена. "
