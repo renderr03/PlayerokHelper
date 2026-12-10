@@ -25,7 +25,7 @@ from .littlefox import LittleFox
 from .loyalty import Loyalty
 from .maintenance import prune_updates
 from .media import Media
-from .models import ServiceError, now
+from .models import ServiceError, now, playerok_read_issue
 from .playerok import Playerok
 from .presence import Presence
 from .presentation import Cards
@@ -40,7 +40,7 @@ TASK_LABELS = {
     "presence": "Связь Playerok",
     "reviews": "Обновление отзывов",
     "rates": "Курс валют",
-    "orders": "Новые заказы",
+    "orders": "Сверка заказов",
     "chats": "Сообщения покупателей",
     "listings": "Управление лотами",
     "jobs": "Отложенные действия",
@@ -134,11 +134,10 @@ class Runtime:
                 await self.listings.tick(snapshot=self.db.get("connection_snapshot"))
                 self.db.set("last_listings", now())
             if not self.db.get("paused"):
-                await self.engine.poll_orders()
+                await self.orders_cycle()
                 await self.conversations.poll()
                 await self.engine.run_jobs()
                 await self.engine.external.tick()
-                self.db.set("last_poll", now())
         await self.engine.flush(self.ui.send_admin)
         self.maintenance()
 
@@ -225,8 +224,10 @@ class Runtime:
 
     async def orders_cycle(self):
         if self.db.get("live_enabled") and not self.db.get("paused"):
-            await self.engine.poll_orders()
-            self.db.set("last_poll", now())
+            waiting = await self.engine.poll_orders()
+            if not waiting:
+                self.db.set("last_poll", now())
+            return waiting
 
     async def chats_cycle(self):
         if self.db.get("live_enabled") and not self.db.get("paused"):
@@ -314,22 +315,36 @@ class Runtime:
 
     async def scheduled(self, name, operation, interval):
         failures = 0
+        alerts = Alerts(self.engine)
+        label = TASK_LABELS.get(name, "Магазин")
+        restored = "✅ " + label + ": работа восстановлена."
         while True:
             delay = interval
             try:
                 if not self.guard():
                     await asyncio.sleep(interval)
                     continue
-                await operation()
-                failures = 0
-                self.db.set("worker_health:" + name, {"ok": True, "at": now()})
-                Alerts(self.engine).observe(
-                    "worker:" + name,
-                    False,
-                    "",
-                    "✅ " + TASK_LABELS.get(name, "Магазин") + ": работа восстановлена.",
-                    successes=2,
-                )
+                waiting = await operation()
+                if name == "orders" and waiting:
+                    failures += 1
+                    self.db.set("worker_health:orders", {"ok": False, "at": now(), "failures": failures})
+                    since = (self.db.get("order_sync_health") or {}).get("since") or now()
+                    if now() - since >= 60 or (self.db.get("alert:worker:orders") or {}).get("active"):
+                        alerts.observe(
+                            "worker:orders",
+                            True,
+                            f"🕒 Сверка заказов задерживается\n\nОжидают сверки: {waiting}. "
+                            "Бот повторяет запросы автоматически.",
+                            restored,
+                            successes=2,
+                            purpose="worker_health",
+                        )
+                elif name != "orders" or waiting is not None:
+                    failures = 0
+                    self.db.set("worker_health:" + name, {"ok": True, "at": now()})
+                    alerts.observe(
+                        "worker:" + name, False, "", restored, successes=2, purpose="worker_health"
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -339,15 +354,19 @@ class Runtime:
                     delay = max(delay, min(3600, exc.retry_after))
                 logging.getLogger("shopbot").error("Worker %s failed: %s", name, type(exc).__name__)
                 try:
-                    self.db.set("worker_health:" + name, {"ok": False, "at": now(), "failures": failures})
-                    Alerts(self.engine).observe(
+                    health = {"ok": False, "at": now(), "failures": failures}
+                    if name in {"orders", "chats"}:
+                        health["issue"] = playerok_read_issue(exc)
+                    self.db.set("worker_health:" + name, health)
+                    alerts.observe(
                         "worker:" + name,
                         True,
-                        "⚠️ " + TASK_LABELS.get(name, "Магазин") + ": временно недоступно. "
+                        "⚠️ " + label + ": временно недоступно. "
                         "Бот повторит попытку автоматически. Подробности — в состоянии магазина.",
-                        "✅ " + TASK_LABELS.get(name, "Магазин") + ": работа восстановлена.",
+                        restored,
                         failures=3,
                         successes=2,
+                        purpose="worker_health",
                     )
                 except Exception as inner:
                     logging.getLogger("shopbot").error(

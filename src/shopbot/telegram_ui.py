@@ -259,6 +259,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
         )
         fee = self.db.get("fee_percent")
         fee_note = "" if fee is not None else "\n⚠️ Комиссия Playerok не задана (учитывается 0%)."
+        pending = (self.db.get("order_sync_health") or {}).get("pending", 0)
+        sync_note = f"\n🕒 Ожидают сверки с Playerok: {pending}" if pending else ""
         await message.answer(
             "📋 Состояние магазина\n\n"
             f"🔌 Подключение: {self.readiness_label()}\n"
@@ -266,7 +268,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
             f"⏸ Приостановлено заказов: {status['attention_orders']}\n✉️ Без ответа о доставке: {status['uncertain']}\n"
             f"Внешних заказов в работе: {status['provider_pending']}\nВнешних заказов на сверке: {status['provider_review']}\n"
             f"Последняя успешная сверка: {self.engine.expiry(self.db.get('last_poll'))}\n\n"
-            f"🔄 {background}" + fee_note,
+            f"🔄 {background}" + sync_note + fee_note,
             reply_markup=keyboard([("🔌 Подключения", "connect:home"), ("🏠 Главное меню", "menu:home")]),
         )
 
@@ -2212,6 +2214,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                     markup = keyboard([("🔌 Открыть подключение", "card:provider:" + purpose.split(":")[1])])
                 if purpose == "listing_budget":
                     markup = keyboard([("🚀 Открыть продвижение лотов", "promotion")])
+                if purpose == "worker_health":
+                    markup = keyboard([("📋 Состояние магазина", "connect:status")])
                 if purpose == "legacy_recovery":
                     markup = keyboard([("🛠 Открыть восстановление", "connect:visibility:recover")])
                     pending = self.db.get("visibility_test_pending") or {}

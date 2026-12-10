@@ -14,6 +14,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from . import __version__
+from .models import PLAYEROK_READ_ISSUES
 from .updates import read_json
 
 
@@ -278,6 +279,15 @@ def diagnostics(db, directory):
     # Nothing is copied from .env, SQLite files, raw exceptions, chats or journals.
     from .provider_health import diagnostics as provider_diagnostics
 
+    sync = db.get("order_sync_health") or {}
+    workers = {}
+    for name in ("orders", "chats"):
+        health = db.get("worker_health:" + name) or {}
+        if type(health.get("ok")) is bool:
+            workers[name] = {"ok": health["ok"]}
+            if health.get("issue") in PLAYEROK_READ_ISSUES:
+                workers[name]["issue"] = health["issue"]
+    reasons = sync.get("reasons") or {}
     payload = {
         "provider_connections": provider_diagnostics(db),
         "version": __version__,
@@ -292,6 +302,14 @@ def diagnostics(db, directory):
         "update": update_status(directory),
         "connection": connection_diagnostics(db),
         "workflows": workflow_diagnostics(db),
+        "playerok_sync": {
+            "workers": workers,
+            "order_read_issues": {
+                reason: reasons[reason]
+                for reason in sorted(PLAYEROK_READ_ISSUES)
+                if type(reasons.get(reason)) is int and reasons[reason] > 0
+            },
+        },
     }
     result = db.get("update_last_result", {})
     if isinstance(result, dict):

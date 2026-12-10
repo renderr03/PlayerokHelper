@@ -1,5 +1,9 @@
+import asyncio
+import json
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
 from conftest import binding, order
@@ -10,6 +14,7 @@ from shopbot.checks import connection_snapshot, needs_kosell, preview_delivery
 from shopbot.db import Database
 from shopbot.engine import Engine
 from shopbot.listings import Listings
+from shopbot.maintenance import diagnostics
 from shopbot.models import ServiceError, now
 from shopbot.runtime import Runtime, UnconfiguredPlayerok, readiness
 
@@ -367,8 +372,6 @@ def test_supplier_validation_does_not_revalidate_stale_playerok_session(app):
 
 
 async def test_background_errors_are_debounced_and_never_show_internal_names(app, tmp_path, monkeypatch):
-    import asyncio
-
     engine, db, _, _ = app
     db.set("admins", [42])
     runtime = Runtime(SimpleNamespace(data_dir=tmp_path), db, engine, SimpleNamespace())
@@ -398,6 +401,82 @@ async def test_background_errors_are_debounced_and_never_show_internal_names(app
     assert "повторит попытку автоматически" in messages[0]
     assert "восстановлена" in messages[1]
     assert db.get("worker_health:connections")["ok"]
+
+
+async def test_order_read_incident_is_grouped_and_other_orders_keep_processing(app, tmp_path, monkeypatch):
+    engine, db, market, _ = app
+    binding(db, module="stock", item_id="healthy")
+    db.add_stock("healthy", ["secret"])
+    order(engine, market, order_id="good", item_id="healthy")
+    failing = {"bad-a", "bad-b", "bad-c"}
+    for oid in failing:
+        order(engine, market, order_id=oid)
+    db.set("admins", [42])
+    runtime = Runtime(SimpleNamespace(data_dir=tmp_path), db, engine, SimpleNamespace())
+    clock = now()
+    sleeps = 0
+    real_deal = market.deal
+
+    async def read(oid):
+        if oid in failing:
+            raise ServiceError("playerok_rate_limit", retry_after=30)
+        return await real_deal(oid)
+
+    def notices():
+        return [
+            db.decrypt(row["ciphertext"])
+            for row in db.all("SELECT ciphertext FROM outbox WHERE purpose='worker_health' ORDER BY id")
+        ]
+
+    async def advance(delay):
+        nonlocal clock, sleeps
+        sleeps += 1
+        if sleeps <= 3:
+            assert not notices()
+            clock += 22
+        elif sleeps == 4:
+            assert len(notices()) == 1 and "Ожидают сверки: 3" in notices()[0]
+            assert engine.order("good")["stage"] == "sending"
+            with ZipFile(BytesIO(diagnostics(db, tmp_path))) as archive:
+                snapshot = json.loads(archive.read("diagnostics.json"))
+            assert snapshot["playerok_sync"]["order_read_issues"] == {"rate_limit": 3}
+            clock += 10
+        elif sleeps == 5:
+            assert len(notices()) == 1
+            failing.clear()
+            clock += 30
+        elif sleeps == 6:
+            assert len(notices()) == 1
+            clock += 10
+        else:
+            assert len(notices()) == 2 and "восстановлена" in notices()[1]
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(market, "deal", read)
+    monkeypatch.setattr("shopbot.engine.now", lambda: clock)
+    monkeypatch.setattr("shopbot.runtime.now", lambda: clock)
+    monkeypatch.setattr("shopbot.runtime.asyncio.sleep", advance)
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.scheduled("orders", runtime.orders_cycle, 10)
+    assert db.get("order_sync_health")["pending"] == 0
+    assert not db.one("SELECT id FROM outbox WHERE dedup GLOB 'admin:*:order-read:*'")
+    assert all("bad-" not in message for message in notices())
+
+
+def test_recover_cancels_only_queued_legacy_order_read_alerts(app):
+    engine, db, _, _ = app
+    db.set("admins", [42])
+    db.notify("Legacy read error", "order-read:old")
+    db.notify("Another notification", "order:keep")
+    db.notify("Already delivered", "order-read:sent")
+    db.execute("UPDATE outbox SET state='sent' WHERE dedup='admin:42:order-read:sent'")
+    engine.recover()
+    states = {row["dedup"]: row["state"] for row in db.all("SELECT dedup,state FROM outbox")}
+    assert states == {
+        "admin:42:order-read:old": "cancelled",
+        "admin:42:order:keep": "pending",
+        "admin:42:order-read:sent": "sent",
+    }
 
 
 @pytest.mark.parametrize("configured", [True, False])

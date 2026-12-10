@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,7 +16,7 @@ from .littlefox import LittleFox, total_kopeks
 from .lot_settings import CONFIRM_ONLY
 from .lot_settings import mode as lot_mode
 from .loyalty import Loyalty
-from .models import Deal, ServiceError, money, now, rub, timestamp
+from .models import Deal, ServiceError, money, now, playerok_read_issue, rub, timestamp
 from .order_binding import resolve as resolve_binding
 from .purchase_limits import apply as apply_purchase_limits
 from .purchase_limits import automatic as automatic_limits
@@ -1289,24 +1290,39 @@ class Engine:
             self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job["id"],))
 
     async def sync_order(self, order_id, *, historical=False):
+        reason_key = "order_read_reason:" + order_id
         if self.db.get("order_read_retry:" + order_id, 0) > now():
-            return
+            return self.db.get(reason_key, "retry_pending")
         try:
             self.accept(await self.fetch_deal(order_id), historical=historical)
-        except (ServiceError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+        except (
+            ServiceError,
+            TimeoutError,
+            KeyError,
+            TypeError,
+            ValueError,
+            ArithmeticError,
+            AttributeError,
+        ) as exc:
+            reason = playerok_read_issue(exc)
             self.db.set("order_read_retry:" + order_id, now() + max(30, getattr(exc, "retry_after", 0)))
-            self.db.notify(
-                f"Не удалось обновить заказ {order_id}. Бот попробует снова.", "order-read:" + order_id
-            )
-        else:
-            self.db.set("checked:" + order_id, now())
+            self.db.set(reason_key, reason)
+            return reason
+        self.db.execute(
+            "DELETE FROM settings WHERE key IN (?,?)", (reason_key, "order_read_retry:" + order_id)
+        )
+        self.db.set("checked:" + order_id, now())
 
     async def poll_orders(self, *, historical=False):
         seen = set()
+        errors = Counter()
         async for order_id in self.market.recent_deal_ids(
             None if historical else ["PAID", "PENDING", "SENT"]
         ):
-            await self.sync_order(order_id, historical=historical)
+            if order_id in seen:
+                continue
+            if reason := await self.sync_order(order_id, historical=historical):
+                errors[reason] += 1
             seen.add(order_id)
         if historical:
             return
@@ -1318,16 +1334,34 @@ class Engine:
         ):
             delay = 15 if row["market_status"] in {"PAID", "PENDING", "SENT"} else 300
             if row["id"] not in seen and now() - self.db.get("checked:" + row["id"], 0) >= delay:
-                await self.sync_order(row["id"])
+                if reason := await self.sync_order(row["id"]):
+                    errors[reason] += 1
         for row in self.db.all(
             "SELECT id FROM orders WHERE historical=0 AND stage NOT IN "
             "('delivered','marked_sent','ignored','cancelled','failed','review','historical')"
         ):
             if self.db.get("order_read_retry:" + row["id"], 0) <= now():
                 await self.process(row["id"])
+        pending = sum(errors.values())
+        checked_at = now()
+        previous = self.db.get("order_sync_health", {})
+        self.db.set(
+            "order_sync_health",
+            {
+                "pending": pending,
+                "reasons": dict(errors),
+                "at": checked_at,
+                "since": (previous.get("since") or checked_at) if pending else None,
+            },
+        )
+        return pending
 
     def recover(self):
         self.external.recover()
+        self.db.execute(
+            "UPDATE outbox SET state='cancelled' WHERE channel='telegram' AND state='pending' "
+            "AND purpose='message' AND dedup GLOB 'admin:*:order-read:*'"
+        )
         for row in self.db.all(
             "SELECT id,ciphertext FROM outbox WHERE state='pending' AND order_id IS NULL "
             "AND purpose='reply' AND expires_at IS NOT NULL AND channel='playerok'"

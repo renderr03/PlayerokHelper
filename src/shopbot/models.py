@@ -76,3 +76,34 @@ class ServiceError(Exception):
         self.code = code
         self.ambiguous = ambiguous
         self.retry_after = retry_after
+
+
+PLAYEROK_READ_ISSUES = frozenset(
+    {"rate_limit", "network", "access", "invalid_response", "order_unavailable", "retry_pending", "other"}
+)
+
+
+def playerok_read_issue(error):
+    code = error.code if isinstance(error, ServiceError) else ""
+    if code in {"playerok_rate_limit", "playerok_http_429"}:
+        return "rate_limit"
+    if isinstance(error, TimeoutError) or code in {"playerok_network", "playerok_timeout"}:
+        return "network"
+    if code in {
+        "playerok_auth_required",
+        "playerok_session_not_configured",
+        "playerok_access_denied",
+        "playerok_http_401",
+        "playerok_http_403",
+        "playerok_security_check",
+    }:
+        return "access"
+    if code in {"playerok_http_404", "playerok_not_seller", "playerok_missing_buyer_or_chat"}:
+        return "order_unavailable"
+    if code in {
+        "playerok_invalid_response",
+        "playerok_query_rejected",
+        "playerok_graphql_error",
+    } or isinstance(error, (KeyError, TypeError, ValueError, ArithmeticError, AttributeError)):
+        return "invalid_response"
+    return "other"
