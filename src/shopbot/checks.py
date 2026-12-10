@@ -160,18 +160,31 @@ class Preview:
     observations: list[str] = field(default_factory=list)
     sample: str = ""
     binding: str = ""
+    confirmation_only: bool = False
 
     def text(self, expiry):
+        issues = [
+            "⚠️ " + (issue_text(issue) if re.fullmatch(r"[a-z][a-z0-9_]+", issue) else issue)
+            for issue in self.issues
+        ]
+        if self.confirmation_only:
+            return "\n".join(
+                [
+                    "✅ Только подтверждение",
+                    "🕒 Обновлено: " + expiry(self.checked_at),
+                    *self.observations,
+                    *issues,
+                    "",
+                    "После оплаты бот отметит заказ выполненным. Товар передаёт продавец.",
+                ]
+            )
         return "\n".join(
             [
                 "👁 Предпросмотр выдачи",
                 "🕒 Обновлено: " + expiry(self.checked_at),
                 "Результат: " + ("⏸ выдача пока недоступна" if self.issues else "✅ готов к выдаче"),
                 *self.observations,
-                *[
-                    "⚠️ " + (issue_text(issue) if re.fullmatch(r"[a-z][a-z0-9_]+", issue) else issue)
-                    for issue in self.issues
-                ],
+                *issues,
                 "\n💬 Сообщение покупателю (образец):",
                 self.sample,
                 "\nℹ️ Это предпросмотр. Закупки, резерв и отправка покупателю не выполнялись.",
@@ -186,6 +199,7 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
     if not binding:
         result.issues.append("Лот не привязан.")
         return result
+    result.confirmation_only = bool(binding["confirm_only"])
     if recovery_item(db, item_id):
         result.issues.append("Этот лот ожидает восстановления продажи.")
     result.binding = binding_fingerprint(binding)
@@ -199,9 +213,9 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
             db,
             market,
             kosell,
-            check_kosell=binding["module"] != "stock",
+            check_kosell=not result.confirmation_only and binding["module"] != "stock",
             littlefox=engine.littlefox,
-            check_littlefox=binding.get("fulfillment") == "littlefox",
+            check_littlefox=not result.confirmation_only and binding.get("fulfillment") == "littlefox",
         )
         result.issues.extend(snapshot["issues"])
         if snapshot["services"]["playerok"]["ok"]:
@@ -210,8 +224,12 @@ async def preview_delivery(engine, item_id, *, rental_id=None):
                 result.issues.append("Лот не принадлежит подключённому магазину.")
             if item["status"] != "APPROVED":
                 result.issues.append("Лот не находится в активном статусе APPROVED.")
-            if binding["module"] in {"kosell", "extend"} or binding.get("fulfillment") == "littlefox":
+            if not result.confirmation_only and (
+                binding["module"] in {"kosell", "extend"} or binding.get("fulfillment") == "littlefox"
+            ):
                 binding = await engine.purchase_binding(binding, rub(item.get("rawPrice", item["price"])))
+        if result.confirmation_only:
+            return result
         if binding.get("fulfillment") == "littlefox":
             from .littlefox import total_kopeks
 

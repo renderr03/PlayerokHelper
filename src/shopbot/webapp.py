@@ -15,6 +15,7 @@ from aiohttp import web
 
 from . import __version__
 from .analytics import Analytics
+from .lot_settings import mode as lot_mode
 from .models import now
 
 log = logging.getLogger("shopbot.webapp")
@@ -161,7 +162,7 @@ def create_app(
         items = []
         for b in rows:
             iid = b["item_id"]
-            mode = b.get("fulfillment") or b["module"]
+            mode = lot_mode(b)
             margin = db.get("margin:" + iid) or {}
             stock_count = (
                 free_stock.get(iid, 0)

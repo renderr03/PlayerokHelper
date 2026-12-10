@@ -12,6 +12,8 @@ from .checks import recovery_item
 from .db import Database
 from .external import MODES, External
 from .littlefox import LittleFox, total_kopeks
+from .lot_settings import CONFIRM_ONLY
+from .lot_settings import mode as lot_mode
 from .loyalty import Loyalty
 from .models import Deal, ServiceError, money, now, rub, timestamp
 from .order_binding import resolve as resolve_binding
@@ -22,7 +24,7 @@ from .rentals import Rentals
 from .ui_texts import issue_text
 from .wallets import affordable, charge, number, rate, wallet
 
-TERMINAL = {"delivered", "historical", "ignored", "cancelled", "failed", "review"}
+TERMINAL = {"delivered", "marked_sent", "historical", "ignored", "cancelled", "failed", "review"}
 CONFIRMED = {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
 
 
@@ -118,7 +120,11 @@ class Engine:
             order
             and order["market_status"] == "PAID"
             and not order["problem"]
-            and order["stage"] in {"ignored", "historical", "delivered"}
+            and (
+                order["stage"] in {"ignored", "historical", "delivered"}
+                or order["module"] == CONFIRM_ONLY
+                and order["stage"] == "new"
+            )
         )
 
     async def debit_allowed(self, order_id):
@@ -183,6 +189,7 @@ class Engine:
             self.db.set("buyer_inputs:" + deal.id, None)
         old = self.order(deal.id)
         binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (deal.item_id,))
+        module = lot_mode(binding) if binding else None
         old_review = self.db.get("order_review:" + deal.id)
         review_value = json.dumps(
             {"text": deal.review_text, "rating": deal.rating, "at": deal.review_at}, ensure_ascii=False
@@ -219,7 +226,7 @@ class Engine:
                     deal.title,
                     deal.game,
                     deal.category,
-                    (binding.get("fulfillment") or binding["module"]) if binding else None,
+                    module,
                     stage,
                     deal.problem,
                     deal.rating,
@@ -258,7 +265,8 @@ class Engine:
                 if deal.problem and not old["problem"]:
                     self.db.notify(f"Проблема по заказу {deal.id}", f"problem:{deal.id}")
                 if deal.status in CONFIRMED and old["market_status"] not in CONFIRMED:
-                    self.schedule(deal.id, "review_reminder", now() + 3600)
+                    if old["module"] != CONFIRM_ONLY:
+                        self.schedule(deal.id, "review_reminder", now() + 3600)
                     self.db.notify(
                         "Покупатель подтвердил получение.",
                         "order-confirmed:" + deal.id,
@@ -267,7 +275,9 @@ class Engine:
                     )
                 if deal.status == "SENT" and old["market_status"] != "SENT":
                     self.db.notify(
-                        "Товар отправлен покупателю.",
+                        "Заказ отмечен выполненным."
+                        if old["module"] == CONFIRM_ONLY
+                        else "Товар отправлен покупателю.",
                         "order-sent:" + deal.id,
                         deal.id,
                         purpose="card:order:sent",
@@ -285,9 +295,7 @@ class Engine:
                 and self.untouched_order(old)
             ):
                 self.db.execute("UPDATE orders SET item_id=? WHERE id=?", (deal.item_id, deal.id))
-                self.update(
-                    deal.id, stage="new", module=binding.get("fulfillment") or binding["module"], error=None
-                )
+                self.update(deal.id, stage="new", module=module, error=None)
                 self.db.audit("ignored_paid_order_resumed", deal.id)
         if review_changed and not self.order(deal.id)["historical"]:
             fingerprint = hashlib.sha256(review_value.encode()).hexdigest()[:20]
@@ -330,6 +338,13 @@ class Engine:
             self.db.execute(
                 "UPDATE jobs SET state='cancelled' WHERE order_id=? AND state='pending'", (deal.id,)
             )
+        order = self.order(deal.id)
+        if (
+            order["module"] == CONFIRM_ONLY
+            and order["stage"] == "new"
+            and deal.status in {"SENT", *CONFIRMED}
+        ):
+            self.update(deal.id, stage="marked_sent")
         from .order_progress import record
 
         record(self.db, self.order(deal.id))
@@ -364,7 +379,7 @@ class Engine:
         )
 
     def event_text(self, name: str, order: dict, suffix: str):
-        if self.db.feature(name, order["item_id"]):
+        if order["module"] != CONFIRM_ONLY and self.db.feature(name, order["item_id"]):
             self.db.enqueue(
                 "playerok",
                 order["chat_id"],
@@ -433,7 +448,7 @@ class Engine:
                 fresh = await self.fetch_deal(order_id)
                 self.accept(fresh)
                 row = self.order(order_id)
-                if fresh.problem or fresh.status == "ROLLED_BACK":
+                if row["stage"] in TERMINAL or fresh.problem or fresh.status == "ROLLED_BACK":
                     return
                 if row["stage"] == "new" and fresh.status != "PAID":
                     return
@@ -441,6 +456,14 @@ class Engine:
                 binding = self.db.one("SELECT * FROM bindings WHERE item_id=?", (row["item_id"],))
                 if not binding:
                     self.fail(order_id, "binding_missing")
+                    return
+                if row["module"] == CONFIRM_ONLY:
+                    if not binding["paused"] and not self.db.get("refund_pending:" + order_id):
+                        self.schedule(order_id, "mark_sent", now())
+                        self.db.execute(
+                            "UPDATE jobs SET state='pending',due_at=? WHERE id=? AND state='cancelled'",
+                            (now(), f"{order_id}:mark_sent"),
+                        )
                     return
                 if row["module"] in {"kosell", "extend", "littlefox"}:
                     binding = await self.purchase_binding(binding, min(row["price"], fresh.price))
@@ -1169,6 +1192,8 @@ class Engine:
                     (now() + max(30, getattr(exc, "retry_after", 0)), job_id),
                 )
                 return
+            if self.db.one("SELECT state FROM jobs WHERE id=?", (job_id,))["state"] != job["state"]:
+                return
             self.accept(fresh)
             if fresh.status in {"SENT", *CONFIRMED}:
                 self.db.execute("UPDATE jobs SET state='done' WHERE id=?", (job_id,))
@@ -1177,12 +1202,23 @@ class Engine:
                 self.db.execute("UPDATE jobs SET due_at=? WHERE id=?", (now() + 60, job_id))
                 return
             order = self.order(oid)
+            confirm_only = order["module"] == CONFIRM_ONLY
+            binding = (
+                self.db.one("SELECT paused FROM bindings WHERE item_id=?", (order["item_id"],))
+                if confirm_only
+                else None
+            )
             if (
                 fresh.status != "PAID"
                 or fresh.problem
                 or self.db.get("refund_pending:" + oid)
                 or (manual and not self.can_mark_sent(order))
-                or (not manual and not self.db.feature("auto_confirm", order["item_id"]))
+                or (
+                    not manual
+                    and confirm_only
+                    and (not binding or binding["paused"] or order["stage"] != "new")
+                )
+                or (not manual and not confirm_only and not self.db.feature("auto_confirm", order["item_id"]))
             ):
                 self.db.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job_id,))
                 if manual:
@@ -1277,7 +1313,7 @@ class Engine:
         # Confirmations and reviews can arrive after an order leaves the active list.
         for row in self.db.all(
             "SELECT * FROM orders WHERE historical=0 AND market_status!='ROLLED_BACK' "
-            "AND (created_at>? OR stage NOT IN ('delivered','ignored','cancelled','failed','review'))",
+            "AND (created_at>? OR stage NOT IN ('delivered','marked_sent','ignored','cancelled','failed','review'))",
             (now() - 7 * 86400,),
         ):
             delay = 15 if row["market_status"] in {"PAID", "PENDING", "SENT"} else 300
@@ -1285,7 +1321,7 @@ class Engine:
                 await self.sync_order(row["id"])
         for row in self.db.all(
             "SELECT id FROM orders WHERE historical=0 AND stage NOT IN "
-            "('delivered','ignored','cancelled','failed','review','historical')"
+            "('delivered','marked_sent','ignored','cancelled','failed','review','historical')"
         ):
             if self.db.get("order_read_retry:" + row["id"], 0) <= now():
                 await self.process(row["id"])

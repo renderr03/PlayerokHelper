@@ -85,6 +85,7 @@ class Database:
             ("bindings", "pool_item", "TEXT"),
             ("bindings", "margin_min", "INTEGER"),
             ("bindings", "quantity", "INTEGER NOT NULL DEFAULT 1"),
+            ("bindings", "confirm_only", "INTEGER NOT NULL DEFAULT 0"),
             ("chats", "panel_seen_at", "REAL NOT NULL DEFAULT 0"),
         ]:
             if column not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:

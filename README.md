@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.8.2"><img src="https://img.shields.io/badge/Версия-0.8.2-39CDA4" alt="Версия 0.8.2"></a>
+  <a href="https://github.com/renderr03/PlayerokHelper/releases/tag/v0.8.3"><img src="https://img.shields.io/badge/Версия-0.8.3-39CDA4" alt="Версия 0.8.3"></a>
   <a href="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml"><img src="https://github.com/renderr03/PlayerokHelper/actions/workflows/tests.yml/badge.svg" alt="Проверки проекта"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 и новее">
   <img src="https://img.shields.io/badge/Размещение-свой_сервер-39CDA4" alt="Размещение на своём сервере">
@@ -30,6 +30,7 @@
 Подключите Playerok и KOSell, привяжите лоты и настройте правила выдачи. Бот обрабатывает оплаченные заказы, отвечает на команды покупателей и сообщает вам о ситуациях, которым нужно внимание.
 
 - **Всё в Telegram.** Настройки, заказы, сообщения покупателям и отчёты в одной панели.
+- **Только подтверждение.** Для услуг с ручной выдачей бот сам ставит отметку выполнения после оплаты. [Настройка товара](docs/releases/v0.8.3.md).
 - **Ваш сервер и ваши настройки.** Токен бота и ключ шифрования хранятся в локальном `.env`; подключения из панели и складские данные — в зашифрованной базе.
 - **Установка одной командой.** Консоль спросит токен и ID администратора, затем настроит запуск в фоне и после перезагрузки.
 

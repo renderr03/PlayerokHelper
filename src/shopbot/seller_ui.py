@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from .lot_settings import CONFIRM_ONLY
 from .loyalty import Loyalty
 from .maintenance import diagnostics, update_status
 from .models import now, rub
@@ -17,6 +18,7 @@ from .rentals import Rentals
 from .ui_texts import stage_label
 
 MODE_NAMES = {
+    CONFIRM_ONLY: "✅ Только подтверждение",
     "stock": "Склад",
     "kosell": "KOSell",
     "extend": "Продление KOSell",

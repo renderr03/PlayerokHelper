@@ -2,6 +2,7 @@ import json
 
 import httpx
 import pytest
+from test_telegram_ui import callbacks
 from test_telegram_ui import panel as panel
 
 from shopbot.item_reference import item_reference
@@ -180,5 +181,5 @@ async def test_binding_wizard_accepts_public_link_and_reports_ownership_failure(
     assert "другому продавцу" in session.calls[-1].text
     owned = True
     await send(LINK)
-    assert "Выберите тип выдачи" in session.calls[-1].text
+    assert "s:bindtype:stock" in callbacks(session.calls[-1])
     assert not market.transitions and not ui.db.all("SELECT * FROM bindings")

@@ -125,7 +125,12 @@ def styled_keyboard(markup):
                 )
             ):
                 button.style = "success"
-            elif action == "ui:cancel" or action.startswith(("refund:", "refund_yes:", "card:refund:")):
+            elif (
+                action == "ui:cancel"
+                or action.startswith(("refund:", "refund_yes:", "card:refund:", "lotremove:"))
+                or action.startswith("lotchange_yes:")
+                and button.text.startswith("🗑")
+            ):
                 button.style = "danger"
             elif action.startswith("x:confirm:"):
                 button.style = "primary"

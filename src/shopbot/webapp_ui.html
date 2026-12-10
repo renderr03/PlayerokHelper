@@ -454,6 +454,7 @@ const TABS = [
 
 const STAGE_RU = {
   delivered: "Выдан",
+  marked_sent: "Выполнение отмечено",
   sending: "Отправляется",
   review: "На проверке",
   failed: "Ошибка выдачи",
@@ -479,6 +480,7 @@ const MARKET_RU = {
 };
 
 const MODULE_RU = {
+  confirm_only: "Только подтверждение",
   littlefox: "LittleFox",
   kosell: "KOSell аренда",
   stock: "Автовыдача (склад)",
@@ -877,10 +879,11 @@ async function renderOrders() {
     }
     for (const o of items) {
       const bad = o.problem || o.stage === "failed" || o.market_status === "ROLLED_BACK";
-      const ok = !bad && o.stage === "delivered";
+      const ok = !bad && ["delivered", "marked_sent"].includes(o.stage);
       const stBadge = bad ? "bad" : ok ? "ok" : "warn";
       const stageTxt = STAGE_RU[o.stage] || o.stage;
-      const mktTxt = MARKET_RU[o.market_status] || o.market_status;
+      const mktTxt = o.stage === "marked_sent" && o.market_status === "SENT"
+        ? "Ждёт покупателя" : MARKET_RU[o.market_status] || o.market_status;
       frag.appendChild(el("div", { class: "list-card" }, [
         el("div", { class: "row-between" }, [
           el("div", { class: "item-title", style: "margin-bottom:0;flex:1;min-width:220px", text: o.title }),

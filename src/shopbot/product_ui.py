@@ -1,10 +1,87 @@
 """Compact product cards; existing transaction handlers remain authoritative."""
 
+from uuid import uuid4
+
 from .listing_policy import auto_hide_external
-from .models import money
+from .lot_settings import CONFIRM_ONLY, remove_lot
+from .lot_settings import mode as lot_mode
+from .models import money, now
 from .navigation import context
 from .seller_ui import MODE_NAMES
 from .ui_texts import issue_text
+
+
+async def change_lot(ui, message, data, state):
+    action, value = data.split(":", 1)
+    confirmed = action == "lotchange_yes"
+    if confirmed:
+        offer = (await state.get_data()).get("lot_change") or {}
+        await state.update_data(lot_change=None)
+        if offer.get("nonce") != value or offer["expires"] < now():
+            return await message.answer("Откройте карточку товара и выберите действие заново.")
+        item_id, action = offer["item_id"], offer["action"]
+    elif action == "lotmode":
+        flag, item_id = value.split(":", 1)
+        action = "mark_only" if flag == "1" else "auto_delivery"
+    else:
+        item_id = value
+
+    row = ui.db.one("SELECT rowid rid,* FROM bindings WHERE item_id=?", (item_id,))
+    if not row:
+        return await ui.bindings_menu(message, state=state)
+    section = "details" if action == "lotremove" else "delivery"
+    back = f"product:{section}:{row['rid']}"
+    if not confirmed:
+        offers = {
+            "lotremove": (
+                "🗑 Удалить товар из бота?",
+                "Бот перестанет обрабатывать новые заказы и продвигать этот лот. "
+                "Объявление останется в Playerok. История заказов и остатки сохранятся.",
+                "🗑 Удалить из бота",
+            ),
+            "mark_only": (
+                "✅ Только подтверждение",
+                "После оплаты бот отметит новый заказ выполненным. "
+                "Товар передаёт продавец. Настройки выдачи сохранятся для возврата к прежнему режиму.",
+                "✅ Включить",
+            ),
+            "auto_delivery": (
+                "📦 Вернуть автовыдачу?",
+                "Для новых заказов будет использоваться способ «"
+                + MODE_NAMES[row["fulfillment"] or row["module"]]
+                + "».",
+                "✅ Вернуть автовыдачу",
+            ),
+        }
+        title, instructions, label = offers[action]
+        nonce = uuid4().hex[:12]
+        await state.update_data(
+            lot_change={"nonce": nonce, "expires": now() + 300, "item_id": item_id, "action": action}
+        )
+        return await message.answer(
+            f"{title}\n\n{row['title'] or 'Товар'}\n\n{instructions}",
+            reply_markup=ui.external_lot_keys(
+                [(label, "lotchange_yes:" + nonce), ("‹ Назад", back)], item_id
+            ),
+        )
+    if action == "lotremove":
+        problem = (
+            "Бот сейчас меняет видимость лота. Повторите удаление через несколько секунд."
+            if ui.engine._lock("visibility:" + item_id).locked()
+            else remove_lot(ui.db, item_id)
+        )
+        parent = (await state.get_data()).get("_lot_parent", "bindings:all")
+        return await message.answer(
+            "⏳ " + problem if problem else "✅ Товар удалён из бота",
+            reply_markup=ui.external_lot_keys(
+                [("‹ К товару", back)] if problem else [("📦 К товарам", parent)], item_id
+            ),
+        )
+    ui.db.execute(
+        "UPDATE bindings SET confirm_only=?,healthy_count=0,hide_reason=NULL WHERE item_id=?",
+        (action == "mark_only", item_id),
+    )
+    return await product_card(ui, message, item_id, section)
 
 
 async def product_card(ui, message, item_id, section=None):
@@ -16,7 +93,8 @@ async def product_card(ui, message, item_id, section=None):
             panel.parent = "bindings:all"
             panel.persist()
         return await message.answer("📦 Товар больше не доступен. Откройте каталог товаров.")
-    rid, mode = row["rid"], row["fulfillment"] or row["module"]
+    rid, mode = row["rid"], lot_mode(row)
+    confirm_only = mode == CONFIRM_ONLY
     external = mode in {"stars", "smm"}
     binding = ui.engine.external.binding(item_id) if external else row
     panel = context.get()
@@ -58,16 +136,22 @@ async def product_card(ui, message, item_id, section=None):
         panel.persist()
     title = {
         "home": "📦",
-        "delivery": "⚙️ Выдача ·",
+        "delivery": "⚙️ Обработка заказа ·" if confirm_only else "⚙️ Выдача ·",
         "promotion": "🚀 Продвижение ·",
         "details": "🧰 Дополнительно ·",
     }[section]
-    lines = [f"{title} {row['title'] or 'Товар'}", "", "🎮 " + MODE_NAMES.get(mode, mode)]
+    lines = [
+        f"{title} {row['title'] or 'Товар'}",
+        "",
+        MODE_NAMES[mode] if confirm_only else "🎮 " + MODE_NAMES.get(mode, mode),
+    ]
     keys = []
     if section == "home":
         lines += [
             "⏸ Обработка остановлена · откройте настройки выдачи"
             if row["paused"]
+            else "⚡ Отметка выполнения после оплаты"
+            if confirm_only
             else "⚡ Автовыдача после оплаты"
         ]
         if row["hide_reason"]:
@@ -97,12 +181,13 @@ async def product_card(ui, message, item_id, section=None):
         if mode == "own_extend" and not row["pool_item"]:
             lines.append("🔗 Выберите пул в настройках выдачи.")
         keys = [
-            ("⚙️ Настроить выдачу", f"product:delivery:{rid}"),
+            ("⚙️ Обработка заказа" if confirm_only else "⚙️ Настроить выдачу", f"product:delivery:{rid}"),
             ("💬 Сообщения покупателям", "scope:" + item_id),
             ("🚀 Продвижение", f"product:promotion:{rid}"),
             ("🧰 Дополнительно", f"product:details:{rid}"),
-            ("👁 Предпросмотр выдачи", "preview:lot:" + item_id),
         ]
+        if not confirm_only:
+            keys.append(("👁 Предпросмотр выдачи", "preview:lot:" + item_id))
         if (
             external
             and not auto_hide_external(ui.db, item_id)
@@ -113,7 +198,14 @@ async def product_card(ui, message, item_id, section=None):
                 "📌 Ранее бот отправлял снятие товара. Откройте Playerok и восстановите продажу, когда будете готовы.",
             ]
     elif section == "delivery":
-        if external:
+        if confirm_only:
+            lines += [
+                "",
+                "После оплаты бот отметит заказ выполненным. Товар передаёт продавец.",
+                "Режим применяется к новым заказам.",
+            ]
+            keys.append(("📦 Вернуть автовыдачу", "lotmode:0:" + item_id))
+        elif external:
             lines += [
                 f"📦 В одной покупке: {binding['quantity']}",
             ]
@@ -148,7 +240,9 @@ async def product_card(ui, message, item_id, section=None):
                     keys.append(("🔗 Выбрать пул для продления", f"s:pool-target:{rid}:0"))
                 elif mode == "stock":
                     keys.append(("📥 Загрузить товары", "stock:" + item_id))
-        lines += ["", "📝 Инструкция:", row["instruction"] or "Не задана"]
+        if not confirm_only:
+            lines += ["", "📝 Инструкция:", row["instruction"] or "Не задана"]
+            keys.append(("✅ Только подтверждение", "lotmode:1:" + item_id))
     elif section == "promotion":
         lines += ["", "Платные действия выполняются только в пределах включённых лимитов магазина."]
         keys = [
@@ -172,10 +266,14 @@ async def product_card(ui, message, item_id, section=None):
                 f"Закупка: {money(margin['cost'])} · Цена: {money(margin['price'])}"
                 + (f"\n💡 Рекомендуемая цена: {money(rec)}" if rec else ""),
             ]
-        keys = [
-            ("💰 Рассчитать цену", f"v6:price:{rid}"),
-            ("📋 Сохранить шаблон", f"v6:tplsave:{rid}"),
-        ]
+        keys = (
+            [
+                ("💰 Рассчитать цену", f"v6:price:{rid}"),
+                ("📋 Сохранить шаблон", f"v6:tplsave:{rid}"),
+            ]
+            if not confirm_only
+            else []
+        )
         if mode == "littlefox":
             keys.append(
                 (
@@ -203,6 +301,7 @@ async def product_card(ui, message, item_id, section=None):
                 "",
                 "Автоснятие управляет продажей отдельно от паузы выдачи. Глобальная пауза магазина действует отдельно.",
             ]
+        keys.append(("🗑 Удалить из бота", "lotremove:" + item_id))
     keys.append(
         (
             "‹ К товарам" if section == "home" else "‹ К товару",

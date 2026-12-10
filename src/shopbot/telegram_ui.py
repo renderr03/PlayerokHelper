@@ -32,6 +32,7 @@ from .engine import Engine
 from .external_ui import ExternalUI
 from .littlefox_ui import LittleFoxUI
 from .live_cards import LiveCards
+from .lot_settings import CONFIRM_ONLY
 from .loyalty import Loyalty
 from .maintenance import update_status
 from .media_ui import MediaUI
@@ -381,7 +382,9 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
         binding = self.db.one("SELECT rowid AS rid,* FROM bindings WHERE item_id=?", (item_id,))
         if not binding:
             return await message.answer("Лот не найден.")
-        if binding["module"] != "extend" and binding["fulfillment"] != "own_extend":
+        if binding["confirm_only"] or (
+            binding["module"] != "extend" and binding["fulfillment"] != "own_extend"
+        ):
             return await self.show_preview(message, item_id)
         if binding["fulfillment"] == "own_extend":
             rentals = self.db.all(
@@ -554,6 +557,8 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
             await state.update_data(mark_sent_offer=None)
         if not data.startswith("binding_save:"):
             await state.update_data(binding_nonce=None)
+        if not data.startswith("lotchange_yes:"):
+            await state.update_data(lot_change=None)
         if not data.startswith("reply_send:"):
             await self.clear_photo_preview(state, message.chat.id)
             await state.update_data(reply_images=[], reply_image_updates=[])
@@ -853,6 +858,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                 if not row:
                     return await message.answer("📦 Товар больше не доступен. Откройте каталог.")
                 return await self.lot(message, row["item_id"], section)
+            if data.startswith(("lotremove:", "lotmode:", "lotchange_yes:")):
+                from .product_ui import change_lot
+
+                return await change_lot(self, message, data, state)
             if data.startswith("lotflag:"):
                 _, field, item_id = data.split(":", 2)
                 if field not in {"paused", "auto_restore", "auto_bump"}:
@@ -1573,7 +1582,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
         text = f"📦 {binding['title']}\n\n"
         if binding.get("hours") and binding["module"] != "stock":
             text += f"🕒 Срок: {binding['hours']} ч.\n"
-        text += "Сохраните товар. Инструкцию можно добавить позже в его карточке."
+        if binding.get("confirm_only"):
+            text += "✅ Только подтверждение\n\nПосле оплаты бот отметит заказ выполненным. Товар передаёт продавец."
+        else:
+            text += "Сохраните товар. Инструкцию можно добавить позже в его карточке."
         return await message.answer(
             text,
             reply_markup=keyboard(
@@ -1595,7 +1607,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                 b["item_id"] = (await self.resolve_own_lot(text))["id"]
                 if self.db.one("SELECT item_id FROM bindings WHERE item_id=?", (b["item_id"],)):
                     return await message.answer("Лот уже привязан. Его настройки доступны в списке лотов.")
-                prompt = "Выберите тип выдачи кнопкой: аренда, склад, Telegram Stars или SMM."
+                prompt = "Выберите, как обрабатывать заказы по этому товару."
             elif step == 1:
                 if text == "littlefox":
                     title = (data.get("catalog_title") or b.get("title") or b["item_id"])[:150]
@@ -1615,10 +1627,11 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                             message, state, "x:new_title", data["catalog_title"], await state.get_data()
                         )
                     return
-                if text not in {"kosell", "extend", "stock", "own_rent", "own_extend"}:
+                if text not in {"kosell", "extend", "stock", "own_rent", "own_extend", CONFIRM_ONLY}:
                     raise ValueError()
                 b["fulfillment"] = text if text.startswith("own_") else ""
-                b["module"] = "stock" if text.startswith("own_") else text
+                b["module"] = "stock" if b["fulfillment"] or text == CONFIRM_ONLY else text
+                b["confirm_only"] = text == CONFIRM_ONLY
                 prompt = "Название лота для меню."
             elif step == 2:
                 if not 1 <= len(text) <= 150:
@@ -1656,10 +1669,10 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                 b["instruction"] = "" if text == "-" else text
                 try:
                     self.db.execute(
-                        "INSERT INTO bindings(item_id,module,title,product_id,hours,max_cost,instruction,fulfillment) "
-                        "VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO bindings(item_id,module,title,product_id,hours,max_cost,instruction,fulfillment,confirm_only) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
                         tuple(
-                            b[k]
+                            b[k] if k != "confirm_only" else b.get(k, False)
                             for k in (
                                 "item_id",
                                 "module",
@@ -1669,6 +1682,7 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                                 "max_cost",
                                 "instruction",
                                 "fulfillment",
+                                "confirm_only",
                             )
                         ),
                     )

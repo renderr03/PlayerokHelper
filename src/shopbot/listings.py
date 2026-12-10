@@ -27,6 +27,8 @@ class Listings:
         paused = self.db.one("SELECT paused FROM bindings WHERE item_id=?", (binding["item_id"],))
         if paused:
             binding = {**binding, "paused": paused["paused"]}
+        if binding.get("confirm_only"):
+            return "manual_pause" if self.db.get("paused") or binding["paused"] else None
         if binding["module"] in {"kosell", "extend"} or binding.get("fulfillment") == "littlefox":
             binding = await self.engine.purchase_binding(binding)
         if self.db.get("paused") or binding["paused"]:
@@ -114,7 +116,7 @@ class Listings:
             rows = self.db.all("SELECT * FROM bindings")
             products = balance = None
             quotes = {}
-            if any(b["module"] != "stock" for b in rows):
+            if any(not b["confirm_only"] and b["module"] != "stock" for b in rows):
                 try:
                     products = {p["id"]: p for p in await self.engine.kosell.products()}
                     if snapshot is None:
@@ -137,7 +139,7 @@ class Listings:
                         "KOSell недоступен: скрываем связанные лоты.", f"kosell_outage:{int(now() // 3600)}"
                     )
             lf_products = lf_balance = None
-            if any(b.get("fulfillment") == "littlefox" for b in rows):
+            if any(not b["confirm_only"] and b.get("fulfillment") == "littlefox" for b in rows):
                 try:
                     if getattr(self.engine.littlefox, "configured", False):
                         lf_list = await self.engine.littlefox.all_products()
@@ -171,7 +173,7 @@ class Listings:
                 except (ServiceError, KeyError, ValueError, TypeError, ArithmeticError):
                     reason = "quote_unavailable"
                 item_id = binding["item_id"]
-                external = binding.get("fulfillment") in EXTERNAL_MODES
+                external = not binding["confirm_only"] and binding.get("fulfillment") in EXTERNAL_MODES
                 auto_hide = auto_hide_external(self.db, item_id)
                 may_hide = not external or auto_hide or self.db.get("paused")
                 global_hide = self.db.get("global_hide:" + item_id, False)
@@ -186,7 +188,11 @@ class Listings:
                     item = await self.engine.market.item(item_id)
                     if not item or (item.get("user") or {}).get("id") != self.engine.market.user_id:
                         raise ServiceError("listing_unavailable")
-                    record(self.engine, binding, item, quotes, lf_products=lf_products)
+                    current = self.db.one("SELECT confirm_only FROM bindings WHERE item_id=?", (item_id,))
+                    if not current or current["confirm_only"] != binding["confirm_only"]:
+                        continue
+                    if not binding["confirm_only"]:
+                        record(self.engine, binding, item, quotes, lf_products=lf_products)
                     intent = self.db.get("visibility_intent:" + item_id)
                     if (
                         intent == "hide"
@@ -215,7 +221,8 @@ class Listings:
                             self.db.set("last_auto_hide:" + item_id, hide_event)
                             if external and self.db.get("paused"):
                                 self.db.set("global_hide:" + item_id, True)
-                            await self.engine.market.set_visible(item_id, False)
+                            async with self.engine._lock("visibility:" + item_id):
+                                await self.engine.market.set_visible(item_id, False)
                             self.db.set("last_auto_hide:" + item_id, {**hide_event, "confirmed": True})
                             self.db.execute("UPDATE bindings SET hidden_by_bot=1 WHERE item_id=?", (item_id,))
                             self.db.set("visibility_intent:" + item_id, None)
@@ -237,7 +244,8 @@ class Listings:
                         (healthy, item_id),
                     )
                     if binding["hidden_by_bot"] and healthy >= 2 and may_restore:
-                        await self.engine.market.set_visible(item_id, True)
+                        async with self.engine._lock("visibility:" + item_id):
+                            await self.engine.market.set_visible(item_id, True)
                         self.db.execute("UPDATE bindings SET hidden_by_bot=0 WHERE item_id=?", (item_id,))
                         self.db.set("global_hide:" + item_id, False)
                         self.db.notify(f"Лот {item_id} снова доступен", f"restore:{item_id}:{int(now())}")
@@ -281,6 +289,8 @@ class Listings:
         action_id = str(uuid.uuid4())
         day = datetime.now(self.engine.tz).date().isoformat()
         with self.db.transaction():
+            if not self.db.one("SELECT item_id FROM bindings WHERE item_id=?", (item_id,)):
+                return
             if cost:
                 action_limit = self.db.get("action_limit")
                 daily_budget = self.db.get("daily_budget")

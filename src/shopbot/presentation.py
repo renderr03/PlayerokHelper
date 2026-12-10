@@ -137,7 +137,7 @@ class Cards:
         elif kind == "review":
             title = "⭐ Отзыв покупателя"
         elif kind == "sent":
-            title = "📤 Товар отправлен"
+            title = "✅ Отмечен выполненным" if order["module"] == "confirm_only" else "📤 Товар отправлен"
         else:
             title = "📦 Заказ выдан"
         item = order["item_id"]

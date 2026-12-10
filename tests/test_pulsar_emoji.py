@@ -7,7 +7,7 @@ from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
 from test_telegram_ui import panel as panel
 
-from shopbot.pulsar_emoji import PACK, PulsarEmoji
+from shopbot.pulsar_emoji import FALLBACK_PACK, PACK, PulsarEmoji
 
 
 def sticker(emoji, uid):
@@ -43,7 +43,7 @@ async def test_theme_styles_menu_and_edit_without_creating_another_panel(panel, 
     update = session.calls[-1]
     assert isinstance(update, EditMessageText) and update.message_id == panel_id
     assert '<tg-emoji emoji-id="456">👤</tg-emoji>' in update.text
-    get_pack.assert_awaited_once_with(PACK)
+    assert [args.args for args in get_pack.await_args_list] == [(PACK,), (FALLBACK_PACK,)]
 
 
 async def test_fallback_uses_original_markup_after_explicit_rejection():
@@ -107,3 +107,26 @@ def test_theme_keeps_entities_and_unmatched_button():
         ),
     )
     assert theme.decorate(method) is method
+
+
+def test_theme_uses_status_and_semantic_fallback_icons():
+    theme = PulsarEmoji([42])
+    theme.icons = {"🚀": "111", "🟩": "222"}
+    theme.fallback = {"🟢": "333", "🗑": "444"}
+    method = SendMessage(
+        chat_id=42,
+        text='<b>Статус:</b> 🟢 работает\n<a href="https://example.org/">Автоматизация: 🟢</a>',
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🚀 Автоподнятие: 🟢 вкл", callback_data="bump")],
+                [InlineKeyboardButton(text="🗑 Удалить из бота", callback_data="delete")],
+            ]
+        ),
+    )
+    styled = theme.decorate(method)
+    assert '<b>Статус:</b> <tg-emoji emoji-id="222">🟢</tg-emoji>' in styled.text
+    assert '<a href="https://example.org/">Автоматизация: 🟢</a>' in styled.text
+    toggle, remove = [row[0] for row in styled.reply_markup.inline_keyboard]
+    assert (toggle.text, toggle.icon_custom_emoji_id) == ("Автоподнятие: вкл", "222")
+    assert (remove.text, remove.icon_custom_emoji_id) == ("Удалить из бота", "444")

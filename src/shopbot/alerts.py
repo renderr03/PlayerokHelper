@@ -71,7 +71,7 @@ class Alerts:
         if not self.db.get("alerts_enabled"):
             return
         for binding in bindings:
-            if binding["paused"] or self.db.get("paused"):
+            if binding.get("confirm_only") or binding["paused"] or self.db.get("paused"):
                 continue
             item_id = binding["item_id"]
             if binding.get("fulfillment") in {"own_extend", "stars", "smm", "littlefox"}:
