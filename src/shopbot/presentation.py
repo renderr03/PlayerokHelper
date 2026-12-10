@@ -13,7 +13,32 @@ from urllib.parse import quote
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .analytics import Analytics
+from .models import rub
 from .platform_events import display_text
+from .ui_texts import issue_text
+
+LISTING_ERRORS = {
+    "read": "Не удалось загрузить лот",
+    "hide": "Не удалось приостановить продажу",
+    "restore": "Не удалось возобновить продажу",
+    "publish": "Не удалось выставить лот повторно",
+    "bump": "Не удалось поднять лот",
+}
+LISTING_ACTIONS = {
+    "read": "Получение данных лота",
+    "hide": "Приостановка продажи",
+    "restore": "Возобновление продажи",
+    "publish": "Повторное выставление",
+    "bump": "Автоподнятие",
+}
+LISTING_STATUS = {
+    "APPROVED": "В продаже",
+    "PAUSED": "Продажа приостановлена",
+    "SOLD": "Продан",
+    "EXPIRED": "Срок размещения истёк",
+    "DRAFT": "Черновик",
+    "REJECTED": "Отклонён",
+}
 
 
 def clip(value, units):
@@ -66,6 +91,64 @@ class Cards:
         if order and re.fullmatch(r"[A-Za-z0-9_]{1,80}", str(name)):
             return link(name, "profile/" + quote(str(name), safe=""))
         return safe(name, 80)
+
+    def listing(self, payload):
+        data = json.loads(payload)
+        item_id, action, error = data["item_id"], data["action"], data["error"]
+        title = (
+            "⚠️ " + LISTING_ACTIONS[action] + " · результат не получен"
+            if data["ambiguous"]
+            else "⚠️ " + LISTING_ERRORS[action]
+            if error
+            else "⏸ Продажа приостановлена"
+            if action == "hide"
+            else "✅ Продажа возобновлена"
+        )
+        slug = data.get("slug") or ""
+        reference = slug if re.fullmatch(r"[a-zA-Z0-9-]{1,250}", slug) else item_id
+        path = "products/" + quote(reference, safe="")
+        lines = [f"<b>{title}</b>", "", f"<b>Товар:</b> {link(data['title'] or item_id, path)}"]
+        try:
+            lot_price = price(rub(data["price"]))
+        except (ArithmeticError, TypeError, ValueError):
+            pass
+        else:
+            lines.append(f"<b>Цена лота:</b> {lot_price}")
+        if data.get("buyer_name"):
+            lines.append(f"<b>Покупатель:</b> {self.buyer(data)}")
+        if error and (status := LISTING_STATUS.get(data.get("status"))):
+            lines.append(f"<b>Статус до действия:</b> {status}")
+
+        controls = []
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,55}", item_id) and self.db.one(
+            "SELECT 1 FROM bindings WHERE item_id=?", (item_id,)
+        ):
+            controls.append(("⚙️ Настройки лота", "lot:" + item_id))
+        if data.get("buyer_id"):
+            orders = self.db.all(
+                "SELECT rowid AS rid,id FROM orders WHERE item_id=? AND buyer_id=? "
+                "AND market_status IN ('PAID','SENT','CONFIRMED','CONFIRMED_AUTOMATICALLY') LIMIT 2",
+                (item_id, data["buyer_id"]),
+            )
+            if len(orders) == 1:
+                order_path = "deal/" + quote(orders[0]["id"], safe="")
+                lines.append("<b>Заказ:</b> " + link("Открыть заказ", order_path))
+                controls.append(("🧾 Заказ", "card:order:" + str(orders[0]["rid"])))
+        if data["reason"]:
+            label = "Повод для приостановки" if error else "Причина"
+            lines.extend(["", f"<b>{label}:</b> " + safe(issue_text(data["reason"]), 400)])
+        if error:
+            detail = (
+                "Откройте лот на Playerok, чтобы узнать текущий статус."
+                if data["ambiguous"]
+                else issue_text(error, fallback="Откройте лот на Playerok, чтобы проверить его состояние.")
+            )
+            lines.extend(["", safe(detail, 400)])
+        keys = markup([controls])
+        keys.inline_keyboard.insert(
+            0, [InlineKeyboardButton(text="🌐 Открыть лот в Playerok", url="https://playerok.com/" + path)]
+        )
+        return Card("\n".join(lines), keys)
 
     def chat_keys(self, chat_id, order=None):
         chat = self.db.one("SELECT rowid rid FROM chats WHERE id=?", (chat_id,))

@@ -14,9 +14,10 @@ from aiogram.methods import (
     SendMessage,
 )
 from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
-from conftest import binding
+from conftest import binding, order
 
 from shopbot.listings import Listings
+from shopbot.models import ServiceError
 from shopbot.telegram_ui import TelegramUI, dispatcher
 
 
@@ -159,6 +160,62 @@ async def test_skipped_promotion_notification_opens_its_settings(panel, enabled,
     db.execute("UPDATE outbox SET remote_id=? WHERE id=?", (remote, notice["id"]))
     await send(callback="promotion", source=session.messages[int(remote)])
     assert {"edit:action_limit", "edit:daily_budget"} <= callbacks(session.calls[-1])
+
+
+async def test_listing_visibility_alert_shows_product_without_guessing_buyer(panel, monkeypatch):
+    ui, session, send = panel
+    db, market = ui.db, ui.engine.market
+    item_id = "1f1e4e23-7fb3-6d70-c4d1-d6a846f588c7"
+    binding(db, module="stock", item_id=item_id, title="Имя в боте")
+    order(ui.engine, market, item_id=item_id, buyer="HistoricalBuyer", status="CONFIRMED")
+    await market.item(item_id)
+    market.items[item_id].update(name="Товар <тест>", price="159.00", buyer=None)
+    db.set("admins", [42])
+
+    async def reject_visibility(item_id, visible):
+        raise ServiceError("playerok_visibility_http_400")
+
+    monkeypatch.setattr(market, "set_visible", reject_visibility)
+    await Listings(ui.engine).tick()
+    notice = db.one("SELECT * FROM outbox WHERE purpose='card:listing'")
+    remote = await ui.send_admin("42", db.decrypt(notice["ciphertext"]), purpose=notice["purpose"])
+    response = session.calls[-1]
+    assert "Не удалось приостановить продажу" in response.text
+    assert "Товар &lt;тест&gt;" in response.text and "159.00 ₽" in response.text
+    assert "В продаже" in response.text and "На складе закончились товары" in response.text
+    assert "HistoricalBuyer" not in response.text and "Покупатель" not in response.text
+    assert response.reply_markup.inline_keyboard[0][0].url == f"https://playerok.com/products/{item_id}"
+    db.execute("UPDATE outbox SET remote_id=? WHERE id=?", (remote, notice["id"]))
+    await send(callback=f"lot:{item_id}", source=session.messages[int(remote)])
+    assert "Имя в боте" in session.calls[-1].text
+
+
+async def test_sold_lot_alert_links_buyer_and_matching_order(panel):
+    ui, session, _ = panel
+    engine, db, market = ui.engine, ui.db, ui.engine.market
+    binding(db, module="stock", auto_restore=1)
+    db.add_stock("item1", ["available"])
+    deal = order(engine, market, buyer="RightBuyer")
+    order(engine, market, order_id="unrelated-order", buyer="SomeoneElse")
+    await market.item("item1")
+    market.items["item1"].update(
+        status="SOLD",
+        name="Выдача вручную",
+        slug="sale-lot",
+        buyer={"id": "RightBuyer", "username": "RightBuyer"},
+    )
+    market.action_error = ServiceError("playerok_network", ambiguous=True)
+    db.set("admins", [42])
+    await Listings(engine).tick()
+    notice = db.one("SELECT * FROM outbox WHERE purpose='card:listing'")
+    await ui.send_admin("42", db.decrypt(notice["ciphertext"]), purpose=notice["purpose"])
+    response = session.calls[-1]
+    assert "Повторное выставление · результат не получен" in response.text
+    assert "Продан" in response.text and "Выдача вручную" in response.text
+    assert 'href="https://playerok.com/profile/RightBuyer"' in response.text
+    assert f'href="https://playerok.com/deal/{deal.id}"' in response.text
+    assert "SomeoneElse" not in response.text
+    assert response.reply_markup.inline_keyboard[0][0].url == "https://playerok.com/products/sale-lot"
 
 
 async def test_binding_wizard_stock_upload_and_report(panel):

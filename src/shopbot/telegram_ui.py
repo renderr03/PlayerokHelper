@@ -2167,6 +2167,15 @@ class TelegramUI(ShopUI, AccountUI, ExternalUI, SellerUI, ReviewsUI, MediaUI, Li
                         [[("📈 Аналитика", "card:analytics"), ("⚙️ Настройки отчёта", "card:reports")]]
                     ),
                 )
+            elif purpose == "card:listing":
+                card = self.cards.listing(text)
+                result = await self.bot.send_message(
+                    int(target),
+                    card.text,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=card.keyboard,
+                )
             elif purpose.startswith("card:order:") and purpose not in {
                 "card:order:review",
                 "card:order:confirmed",

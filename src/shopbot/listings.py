@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import datetime
 
@@ -11,7 +12,6 @@ from .listing_policy import EXTERNAL_MODES, auto_hide_external, safe_reason
 from .littlefox import total_kopeks
 from .margins import record
 from .models import ServiceError, money, now, rub
-from .ui_texts import issue_text
 from .wallets import number, wallet
 
 
@@ -19,6 +19,30 @@ class Listings:
     def __init__(self, engine: Engine):
         self.engine, self.db = engine, engine.db
         self.lock = asyncio.Lock()
+
+    def notify(self, binding, item, action, dedup, *, reason=None, error=None):
+        item = item or {}
+        buyer = item.get("buyer") or {}
+        self.db.notify(
+            json.dumps(
+                {
+                    "item_id": binding["item_id"],
+                    "title": item.get("name") or binding["title"],
+                    "slug": item.get("slug"),
+                    "price": item.get("price"),
+                    "status": item.get("status"),
+                    "buyer_id": buyer.get("id"),
+                    "buyer_name": buyer.get("username"),
+                    "action": action,
+                    "reason": reason,
+                    "error": error.code if error else None,
+                    "ambiguous": error.ambiguous if error else False,
+                },
+                ensure_ascii=False,
+            ),
+            dedup,
+            purpose="card:listing",
+        )
 
     async def availability(
         self, binding, products, balance, quotes=None, *, lf_products=None, lf_balance=None
@@ -184,10 +208,12 @@ class Listings:
                         (0 if reason else binding["healthy_count"] + 1, reason, item_id),
                     )
                     continue
+                item, operation = None, "read"
                 try:
-                    item = await self.engine.market.item(item_id)
-                    if not item or (item.get("user") or {}).get("id") != self.engine.market.user_id:
+                    candidate = await self.engine.market.item(item_id)
+                    if not candidate or (candidate.get("user") or {}).get("id") != self.engine.market.user_id:
                         raise ServiceError("listing_unavailable")
+                    item = candidate
                     current = self.db.one("SELECT confirm_only FROM bindings WHERE item_id=?", (item_id,))
                     if not current or current["confirm_only"] != binding["confirm_only"]:
                         continue
@@ -221,14 +247,18 @@ class Listings:
                             self.db.set("last_auto_hide:" + item_id, hide_event)
                             if external and self.db.get("paused"):
                                 self.db.set("global_hide:" + item_id, True)
+                            operation = "hide"
                             async with self.engine._lock("visibility:" + item_id):
                                 await self.engine.market.set_visible(item_id, False)
                             self.db.set("last_auto_hide:" + item_id, {**hide_event, "confirmed": True})
                             self.db.execute("UPDATE bindings SET hidden_by_bot=1 WHERE item_id=?", (item_id,))
                             self.db.set("visibility_intent:" + item_id, None)
-                            self.db.notify(
-                                f"📦 Продажа лота приостановлена\n\nЛот: {item_id}\n{issue_text(reason)}",
+                            self.notify(
+                                binding,
+                                item,
+                                operation,
                                 f"hide:{item_id}:{reason}",
+                                reason=reason,
                             )
                         elif self.db.get("visibility_intent:" + item_id) == "hide":
                             hidden = self.engine.market.visibility["hide"]["hidden_statuses"]
@@ -244,17 +274,19 @@ class Listings:
                         (healthy, item_id),
                     )
                     if binding["hidden_by_bot"] and healthy >= 2 and may_restore:
+                        operation = "restore"
                         async with self.engine._lock("visibility:" + item_id):
                             await self.engine.market.set_visible(item_id, True)
                         self.db.execute("UPDATE bindings SET hidden_by_bot=0 WHERE item_id=?", (item_id,))
                         self.db.set("global_hide:" + item_id, False)
-                        self.db.notify(f"Лот {item_id} снова доступен", f"restore:{item_id}:{int(now())}")
+                        self.notify(binding, item, operation, f"restore:{item_id}:{int(now())}")
                         continue
                     if self.db.get("paused") or (binding["hidden_by_bot"] and not may_restore):
                         continue
                     if binding["auto_restore"] and item["status"] in {"SOLD", "EXPIRED"}:
                         if now() - binding["last_listing_action"] >= 300:
-                            await self.action(binding, item, "publish")
+                            operation = "publish"
+                            await self.action(binding, item, operation)
                     elif binding["auto_bump"] and item["status"] == "APPROVED":
                         if now() - binding["last_bump"] >= binding["bump_interval"]:
                             if self.db.get("promo_peak_enabled"):
@@ -264,11 +296,16 @@ class Listings:
                                 in_peak = (start <= h < end) if start <= end else (h >= start or h < end)
                                 if not in_peak:
                                     continue
-                            await self.action(binding, item, "bump")
+                            operation = "bump"
+                            await self.action(binding, item, operation)
                 except ServiceError as exc:
-                    self.db.notify(
-                        f"📦 Лот: {item_id}\n\n{issue_text(exc.code)}",
-                        f"listing_error:{item_id}:{exc.code}:{int(now() // 3600)}",
+                    self.notify(
+                        binding,
+                        item,
+                        operation,
+                        f"listing_error:{item_id}:{operation}:{exc.code}:{int(now() // 3600)}",
+                        reason=reason if operation == "hide" else None,
+                        error=exc,
                     )
 
             await Alerts(self.engine).availability(rows, products, balance, quotes)

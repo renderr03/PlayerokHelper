@@ -24,7 +24,11 @@ def stage_label(value):
     return STAGES.get(value, "⏳ Обрабатывается")
 
 
-def issue_text(code):
+def issue_text(
+    code,
+    *,
+    fallback="Операция остановлена. Откройте заказ или подключение; подробности сохранены в диагностике.",
+):
     """Only known categories reach the UI; provider text may contain secrets."""
     code = str(code or "")
     messages = {
@@ -43,6 +47,9 @@ def issue_text(code):
         "provider_currency_mismatch": "Валюта баланса изменилась. Обновите настройки валюты у поставщика.",
         "provider_rejected": "Поставщик отклонил запрос. Откройте его кабинет, чтобы уточнить причину.",
         "lot_not_owned": "Выберите лот подключённого магазина.",
+        "listing_unavailable": "Карточка лота недоступна для подключённого аккаунта. Откройте её на Playerok.",
+        "visibility_contract_missing": "Для аккаунта не настроено изменение видимости через бота. Измените статус продажи в карточке лота на Playerok.",
+        "playerok_visibility_http_400": "Playerok отклонил запрос. Откройте лот, чтобы увидеть доступные действия.",
         "lot_not_active": "Лот сейчас не продаётся. Откройте его в Playerok и включите продажу.",
         "insufficient_balance": "Пополните баланс поставщика для продолжения выдачи.",
         "paused": "Выдача приостановлена в настройках магазина.",
@@ -91,7 +98,7 @@ def issue_text(code):
     if "balance" in code:
         return "Пополните баланс поставщика в его кабинете."
     if "visibility" in code:
-        return "Не удалось изменить продажу лота. Откройте его на Playerok; остальные лоты работают отдельно."
+        return "Откройте лот на Playerok, чтобы проверить статус продажи."
     if not code:
         return "—"
-    return "Операция остановлена. Откройте заказ или подключение; подробности сохранены в диагностике."
+    return fallback
